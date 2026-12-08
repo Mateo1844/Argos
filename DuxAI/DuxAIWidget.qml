@@ -1916,7 +1916,7 @@ PluginComponent {
                     // Close the bubble's chat (the bubble comes back). In the bubble's colour,
                     // so it stands out from the other buttons.
                     Rectangle {
-                        visible: root.bubbleChatShown
+                        visible: root.bubbleChatShown && !root.onWindows   // DMS only: on Windows clicking elsewhere closes it
                         Layout.leftMargin: 2
                         implicitWidth: 28
                         implicitHeight: 28
