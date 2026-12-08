@@ -72,6 +72,8 @@ Item {
     // Put the chat in place. Called again whenever its size changes (it grows
     // with its content), so it never slides under the taskbar or over the bubble.
     function placePopup() {
+        if (userSizing)
+            return;          // you're moving/resizing it yourself
         const area = popupArea;
         const w = popup.width, h = popup.height, gap = 8;
         const clampX = x => Math.min(Math.max(x, area.x), area.x + area.width - w);
@@ -90,7 +92,46 @@ Item {
             // Bottom-right of the screen with the mouse, just above the taskbar.
             popup.x = area.x + area.width - w - 12;
             popup.y = clampY(area.y + area.height - h - 12);
+            growOrigin = Item.BottomRight;
         }
+    }
+
+    // Moving (header) and resizing (edges) the chat, called by DuxAIWidget.qml
+    // on a mouse press. Windows does it live; when the mouse button is let go,
+    // the widget remembers the new size and (bubble chat) puts the bubble in
+    // the chat's corner, which the chat then anchors to again.
+    property bool userSizing: false
+    function startChatMove() {
+        userSizing = popup.startSystemMove();
+        if (userSizing)
+            sizingWatch.start();
+    }
+    function startChatResize(edges) {
+        userSizing = popup.startSystemResize(edges);
+        if (userSizing)
+            sizingWatch.start();
+    }
+    Timer {
+        id: sizingWatch
+        interval: 100
+        repeat: true
+        onTriggered: {
+            if (dux.mouseDown())
+                return;
+            stop();
+            base.finishSizing();
+        }
+    }
+    function finishSizing() {
+        userSizing = false;
+        const r = { x: popup.x, y: popup.y, w: popup.width, h: popup.height };
+        popupArea = dux.workAreaAt(r.x + r.w / 2, r.y + r.h / 2);
+        if (typeof base.chatPlaced === "function") {
+            const bubbleAt = base.chatPlaced(r, popupAnchor !== null);
+            if (bubbleAt && popupAnchor)
+                popupAnchor = { x: bubbleAt.x, y: bubbleAt.y, size: popupAnchor.size };
+        }
+        placePopup();
     }
 
     // (Not called "openPopout": DuxAIWidget.qml has its own function with that name.)
@@ -142,6 +183,8 @@ Item {
         transientParent: null
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
         color: "transparent"
+        minimumWidth: base.minChatWidth ?? 0
+        minimumHeight: base.minChatHeight ?? 0
         width: base.popoutWidth
         // Never taller than the screen (minus the taskbar).
         height: Math.min((content.item ? content.item.implicitHeight : base.popoutHeight) + 2 * pad, base.popupArea.height - 16)
@@ -193,6 +236,7 @@ Item {
                 x: popup.pad
                 y: popup.pad
                 width: popup.width - 2 * popup.pad
+                height: popup.height - 2 * popup.pad    // follows the window while you resize it
                 focus: true
                 sourceComponent: base.popoutContent
                 Keys.onEscapePressed: base.closePopout()

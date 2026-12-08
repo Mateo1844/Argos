@@ -78,6 +78,9 @@ SCREEN_PROMPT = (
     "something on their screen that they didn't attach and the window title "
     "isn't enough. Don't mention the tool, just answer."
 )
+# Added when the user picked a fixed monitor for the screen viewer.
+MONITOR_PROMPT = ("view_screen always shows the whole monitor the user picked for you (which may not be "
+                  "the one with the active window).")
 SCREEN_TOOL = "mcp__duxai__view_screen"
 
 # Always blocked in agent mode, whatever the user clicks.
@@ -477,16 +480,20 @@ def supported_flags(claude):
     return set(flags)
 
 
-def mcp_config(target_window=""):
+def mcp_config(target_window="", monitor=""):
     """Our own tiny tool server (this script with `mcp`): gives Claude view_screen.
 
     target_window (Windows): handle of the window the user was looking at, so a
     screenshot shows that window and not the chat window in front of it.
+    monitor: the monitor the user picked for the screen viewer (output name
+    like "DP-1", or on Windows "@x,y", a point on it); "" = the active one.
     """
     server = {"type": "stdio", "command": sys.executable, "args": [str(Path(__file__).resolve()), "mcp"]}
     env = {}
     if target_window:
         env["DUXAI_TARGET_WINDOW"] = str(target_window)
+    if monitor:
+        env["DUXAI_MONITOR"] = monitor
     if os.environ.get("DUXAI_APP_PID"):        # Windows app: its windows get hidden while screenshotting
         env["DUXAI_APP_PID"] = os.environ["DUXAI_APP_PID"]
     if env:
@@ -504,8 +511,15 @@ def lean_env(screen):
     return env
 
 
-def build_command(claude, flags, model, effort, session_id, web, extra_prompt, screen=False, target_window=""):
-    system = SYSTEM_PROMPT + ("\n\n" + SCREEN_PROMPT if screen else "")
+def screen_prompt(screen, monitor=""):
+    if not screen:
+        return ""
+    return "\n\n" + SCREEN_PROMPT + ("\n\n" + MONITOR_PROMPT if monitor else "")
+
+
+def build_command(claude, flags, model, effort, session_id, web, extra_prompt, screen=False, target_window="",
+                  monitor=""):
+    system = SYSTEM_PROMPT + screen_prompt(screen, monitor)
     system += ("\n\n" + extra_prompt.strip() if extra_prompt.strip() else "")
     cmd = [
         claude, "-p",
@@ -525,7 +539,7 @@ def build_command(claude, flags, model, effort, session_id, web, extra_prompt, s
     if allowed:
         cmd += ["--allowedTools", ",".join(allowed)]
     if screen:
-        cmd += ["--mcp-config", mcp_config(target_window)]
+        cmd += ["--mcp-config", mcp_config(target_window, monitor)]
     cmd += [f for f in LEAN_FLAGS if f in flags and not (screen and f == "--safe-mode")]
     if session_id:
         cmd += ["--resume", session_id]
@@ -572,10 +586,10 @@ def permission_rules(level, trusted, ask_dirs, deny_dirs, screen=False):
 
 
 def build_agent_command(claude, flags, model, effort, session_id, extra_prompt, rules, screen=False,
-                        target_window=""):
+                        target_window="", monitor=""):
     """Agent mode: Claude Code with its normal tools, your settings and MCP
     servers, and every permission question sent to us (shown as buttons)."""
-    system = AGENT_PROMPT + ("\n\n" + SCREEN_PROMPT if screen else "")
+    system = AGENT_PROMPT + screen_prompt(screen, monitor)
     system += ("\n\n" + extra_prompt.strip() if extra_prompt.strip() else "")
     cmd = [
         claude, "-p",
@@ -592,7 +606,7 @@ def build_agent_command(claude, flags, model, effort, session_id, extra_prompt, 
     if "--effort" in flags and effort:
         cmd += ["--effort", effort]
     if screen:
-        cmd += ["--mcp-config", mcp_config(target_window)]
+        cmd += ["--mcp-config", mcp_config(target_window, monitor)]
     if session_id:
         cmd += ["--resume", session_id]
     return cmd
@@ -701,11 +715,11 @@ def cmd_ask(args):
     if args.agent:
         rules = permission_rules(args.perm, args.trusted, args.ask_dirs, args.deny_dirs, args.screen)
         cmd = build_agent_command(claude, flags, args.model, args.effort, session_id, args.extra, rules,
-                                  args.screen, args.target_window)
+                                  args.screen, args.target_window, args.monitor)
         cwd, env = Path.home(), None   # so "~/Downloads" etc. are inside its working folder
     else:
         cmd = build_command(claude, flags, args.model, args.effort, session_id, args.web, args.extra,
-                            args.screen, args.target_window)
+                            args.screen, args.target_window, args.monitor)
         cwd, env = WORK_DIR, lean_env(args.screen)
     errfile = tempfile.TemporaryFile(mode="w+")
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -981,12 +995,14 @@ def _take_screenshot(full=False):
     for old in sorted(folder.glob("*.png"))[:-9]:
         old.unlink(missing_ok=True)
     path = folder / time.strftime("screen-%Y%m%d-%H%M%S.png")
+    monitor = os.environ.get("DUXAI_MONITOR", "")   # picked by the user: always that whole monitor
     if IS_WINDOWS:
         import winutil   # Windows-only helpers next to this file
         hwnd = int(os.environ.get("DUXAI_TARGET_WINDOW") or 0) or None
-        return path if winutil.screenshot(path, hwnd, full) else None
+        return path if winutil.screenshot(path, hwnd, full, winutil.parse_point(monitor) if monitor else None) else None
     if shutil.which("dms"):
-        out = subprocess.run(["dms", "screenshot", "full" if full else "window", "--no-clipboard",
+        mode = ["output", "-o", monitor] if monitor else ["full" if full else "window"]
+        out = subprocess.run(["dms", "screenshot", *mode, "--no-clipboard",
                               "--no-notify", "--json", "-d", str(folder), "--filename", path.name],
                              capture_output=True, text=True, **SP)
         for line in out.stdout.splitlines():
@@ -997,7 +1013,7 @@ def _take_screenshot(full=False):
             if meta.get("path"):
                 path = Path(meta["path"])
     elif shutil.which("grim"):
-        subprocess.run(["grim", str(path)])
+        subprocess.run(["grim", *(["-o", monitor] if monitor else []), str(path)])
     return path if path.is_file() and path.stat().st_size > 0 else None
 
 
@@ -1009,8 +1025,10 @@ def cmd_mcp(_args):
     """
     tool = {
         "name": "view_screen",
-        "description": "Take a screenshot of the user's active window (or the whole monitor with "
-                       "full=true) and look at it.",
+        "description": ("Take a screenshot of the monitor the user chose for you and look at it."
+                        if os.environ.get("DUXAI_MONITOR") else
+                        "Take a screenshot of the user's active window (or the whole monitor with "
+                        "full=true) and look at it."),
         "inputSchema": {"type": "object", "properties": {
             "full": {"type": "boolean", "description": "Whole monitor instead of the active window"}}},
     }
@@ -1179,6 +1197,8 @@ def main(argv=None):
     ask.add_argument("--agent", action="store_true", help="let Claude use your computer (asks first)")
     ask.add_argument("--screen", action="store_true", help="let Claude look at your screen when needed")
     ask.add_argument("--target-window", default="", help="Windows: handle of the window to screenshot")
+    ask.add_argument("--monitor", default="", help="screen viewer: always look at this monitor "
+                                                     "(output name, or on Windows @x,y)")
     ask.add_argument("--perm", default="ask_changes", choices=["ask_all", "ask_changes", "trusted"])
     ask.add_argument("--trusted", default="", help="agent: comma-separated folders it may edit freely")
     ask.add_argument("--ask-dirs", default="", help="agent: folders where edits always ask")

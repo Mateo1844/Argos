@@ -38,6 +38,8 @@ user32.SetForegroundWindow.argtypes = [HWND]
 user32.MonitorFromWindow.argtypes = [HWND, wintypes.DWORD]
 user32.MonitorFromWindow.restype = wintypes.HMONITOR
 user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_void_p]
+user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+user32.MonitorFromPoint.restype = wintypes.HMONITOR
 user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
 user32.GetAsyncKeyState.restype = ctypes.c_short
 gdi32.CreateCompatibleDC.argtypes = [HDC]
@@ -284,18 +286,37 @@ def _print_window(hwnd):
     return img
 
 
-def _monitor_rect(hwnd):
+def _monitor_rect(hwnd=None, point=None):
+    """Rectangle of the monitor window `hwnd` is on, or the one containing `point` (x, y)."""
     info = _MONITORINFO(cbSize=ctypes.sizeof(_MONITORINFO))
-    monitor = user32.MonitorFromWindow(hwnd or None, 2)   # MONITOR_DEFAULTTONEAREST
+    if point is not None:
+        monitor = user32.MonitorFromPoint(wintypes.POINT(*point), 2)   # MONITOR_DEFAULTTONEAREST
+    else:
+        monitor = user32.MonitorFromWindow(hwnd or None, 2)
     user32.GetMonitorInfoW(monitor, ctypes.byref(info))
     r = info.rcMonitor
     return (r.left, r.top, r.right, r.bottom)
 
 
-def screenshot(path, hwnd=None, full=False):
+def parse_point(text):
+    """'@1920,0' -> (1920, 0): a point on the monitor the user picked. None if invalid."""
+    try:
+        x, y = text.lstrip("@").split(",")
+        return int(x), int(y)
+    except (AttributeError, ValueError):
+        return None
+
+
+def screenshot(path, hwnd=None, full=False, monitor_point=None):
     """Save a PNG of window `hwnd` (default: the foreground window) or, with
-    full=True, of the whole monitor it is on. Returns True on success."""
+    full=True, of the whole monitor it is on. With monitor_point (x, y): the
+    whole monitor at that point, always. Returns True on success."""
     from PIL import ImageGrab
+    if monitor_point is not None:
+        img = ImageGrab.grab(bbox=_monitor_rect(point=monitor_point), all_screens=True)
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        img.save(path)
+        return Path(path).is_file()
     hwnd = hwnd if hwnd and user32.IsWindow(hwnd) else foreground_window()
     img = None
     if not full and hwnd and not user32.IsIconic(hwnd):
@@ -314,6 +335,12 @@ def screenshot(path, hwnd=None, full=False):
 # ---------------------------------------------------------- selected text --
 
 VK = {"SHIFT": 0x10, "CTRL": 0x11, "ALT": 0x12, "LWIN": 0x5B, "RWIN": 0x5C}
+
+
+def main_button_down():
+    """Is the main mouse button held down? (The right one if buttons are swapped.)"""
+    vk = 0x02 if user32.GetSystemMetrics(23) else 0x01    # SM_SWAPBUTTON: VK_RBUTTON / VK_LBUTTON
+    return bool(user32.GetAsyncKeyState(vk) & 0x8000)
 
 
 def modifiers_down():

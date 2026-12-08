@@ -18,8 +18,11 @@ PluginComponent {
     id: root
 
     layerNamespacePlugin: "dux-ai"
-    popoutWidth: 460
-    popoutHeight: 600
+    // Chat size: 460 × 600 unless you resized the floating chat (then saved).
+    popoutWidth: chatWidth
+    popoutHeight: chatHeight
+    property real chatWidth: pluginData.chatWidth ?? 460
+    property real chatHeight: pluginData.chatHeight ?? 600
 
     // Small round icon button.
     component IconBtn: Rectangle {
@@ -409,6 +412,45 @@ PluginComponent {
     function clampBottom(v) {
         return Math.min(Math.max(v, 0), workRect(bubbleScreen).h - bubbleSize);
     }
+    function clampTo(v, lo, hi) {
+        return Math.min(Math.max(v, lo), Math.max(lo, hi));
+    }
+    // Put the bubble at (x, y) on the desktop, on screen `target`, and remember it.
+    function putBubble(target, x, y) {
+        const to = workRect(target);
+        bubbleScreenName = target?.name ?? "";
+        bubbleRight = clampRight(to.x + to.w - x - bubbleSize);
+        bubbleBottom = clampBottom(to.y + to.h - y - bubbleSize);
+        if (target?.name)
+            pluginService?.savePluginData("duxAi", "bubbleScreen", target.name);
+        pluginService?.savePluginData("duxAi", "bubbleRight", Math.round(bubbleRight));
+        pluginService?.savePluginData("duxAi", "bubbleBottom", Math.round(bubbleBottom));
+    }
+
+    // Screen viewer: which monitor Claude looks at ("" = the one with your active window).
+    property string viewMonitor: pluginData.viewMonitor ?? ""
+    // Monitors from left to right: "1" in the gear menu is the leftmost.
+    readonly property var sortedScreens: {
+        const list = [];
+        for (const s of allScreens)
+            list.push(s);
+        return list.sort((a, b) => (screenRect(a).x - screenRect(b).x) || (screenRect(a).y - screenRect(b).y));
+    }
+    // The chosen monitor, or null (not chosen, unplugged, or only one monitor).
+    readonly property var viewScreen: {
+        if (!viewMonitor || sortedScreens.length < 2)
+            return null;
+        for (const s of sortedScreens)
+            if (s.name === viewMonitor)
+                return s;
+        return null;
+    }
+    // How the backend finds that monitor: its name (DMS), or a point on it
+    // (Windows: Qt's screen corners are real pixel positions, its names aren't reliable).
+    function monitorArg(s) {
+        const r = screenRect(s);
+        return onWindows ? "@" + Math.round(r.x + 1) + "," + Math.round(r.y + 1) : s.name;
+    }
 
     function setQuick(key, value) {
         if (key === "allowWeb")
@@ -417,7 +459,113 @@ PluginComponent {
             screenViewer = value;
         else if (key === "floatingBubble")
             floatingBubble = value;
+        else if (key === "viewMonitor")
+            viewMonitor = value;
         pluginService?.savePluginData("duxAi", key, value);
+    }
+
+    // ------------------------------------------ moving / resizing the chat --
+    // The bubble chat moves by its header and resizes at its edges; the tray
+    // chat (Windows) only resizes, at the edges away from the tray.
+    // Windows: the system moves/resizes the window live (startChatMove/Resize
+    // in the stand-in PluginComponent), which then calls chatPlaced().
+    // DMS: like the bubble, an outline follows the mouse and the chat jumps
+    // there when you let go (a layer window can't follow the mouse exactly).
+    readonly property real minChatWidth: 360
+    readonly property real minChatHeight: 380
+    readonly property bool chatResizable: onWindows || bubbleChatOpen
+    property var chatDrag: null       // DMS: { mode, edges, sx, sy, r } while dragging
+    property var chatGhost: null      // DMS: { x, y, w, h } on the desktop: where the chat will go
+
+    // Edges you can resize at. The tray chat sits in the bottom-right corner,
+    // so only its top and left edges; the bubble chat everywhere.
+    function canResize(edges) {
+        return chatResizable && (bubbleChatShown || (edges & (Qt.RightEdge | Qt.BottomEdge)) === 0);
+    }
+
+    // The chat window got this size: remember it (the window adds padding
+    // around the content, which is 40 px shorter than popoutHeight).
+    function setChatWindowSize(w, h) {
+        const pad = PopoutMetrics.contentPadding;
+        chatWidth = Math.round(Math.max(minChatWidth, w));
+        chatHeight = Math.round(Math.max(minChatHeight, h) - 2 * pad + 40);
+        pluginService?.savePluginData("duxAi", "chatWidth", chatWidth);
+        pluginService?.savePluginData("duxAi", "chatHeight", chatHeight);
+    }
+
+    // The bubble chat was moved/resized to `r` (desktop): put the bubble in
+    // its corner, so the chat opens right there next time (it grows out of the
+    // bubble's corner: the one on the side of the screen the chat is on).
+    function moveBubbleToChat(r) {
+        const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+        const target = screenAt(cx, cy) ?? bubbleScreen;
+        const a = workRect(target);
+        const x = cx > a.x + a.w / 2 ? r.x + r.w - bubbleSize : r.x;
+        const y = cy > a.y + a.h / 2 ? r.y + r.h - bubbleSize : r.y;
+        putBubble(target, x, y);
+        return { x: x, y: y };
+    }
+
+    // Windows: the system finished moving/resizing the chat window. Returns
+    // the bubble's new place (bubble chat) so the window can anchor to it.
+    function chatPlaced(r, fromBubble) {
+        setChatWindowSize(r.w, r.h);
+        return fromBubble ? moveBubbleToChat(r) : null;
+    }
+
+    // mode "move" (header) or "resize" (edges: Qt.LeftEdge | Qt.TopEdge, ...);
+    // p = mouse position in the chat window.
+    function beginChatDrag(mode, edges, p) {
+        if (onWindows) {
+            if (mode === "move")
+                root.startChatMove();
+            else
+                root.startChatResize(edges);
+            return;
+        }
+        const a = screenRect(bubbleScreen);
+        chatDrag = { mode: mode, edges: edges, sx: p.x, sy: p.y,
+                     r: { x: a.x + bubbleChat.margins.left, y: a.y + bubbleChat.margins.top, w: bubbleChat.cw, h: bubbleChat.ch } };
+    }
+
+    function moveChatDrag(p) {
+        const d = chatDrag;
+        if (!d)
+            return;
+        const dx = p.x - d.sx, dy = p.y - d.sy;
+        if (!chatGhost && Math.abs(dx) + Math.abs(dy) < 4)
+            return;
+        let x = d.r.x, y = d.r.y, w = d.r.w, h = d.r.h;
+        const right = d.r.x + d.r.w, bottom = d.r.y + d.r.h;
+        if (d.mode === "move") {
+            // Stays on the monitor its middle is over (so you can move it to another one).
+            const s = screenRect(screenAt(x + dx + w / 2, y + dy + h / 2) ?? bubbleScreen);
+            x = clampTo(x + dx, s.x, s.x + s.w - w);
+            y = clampTo(y + dy, s.y, s.y + s.h - h);
+        } else {
+            const s = screenRect(bubbleScreen);
+            const maxH = s.h - 16;           // like the chat itself: never taller than the screen
+            if (d.edges & Qt.LeftEdge)
+                x = clampTo(d.r.x + dx, s.x, right - minChatWidth);
+            if (d.edges & (Qt.LeftEdge | Qt.RightEdge))
+                w = d.edges & Qt.LeftEdge ? right - x : clampTo(d.r.w + dx, minChatWidth, s.x + s.w - d.r.x);
+            if (d.edges & Qt.TopEdge)
+                y = clampTo(d.r.y + dy, Math.max(s.y, bottom - maxH), bottom - minChatHeight);
+            if (d.edges & (Qt.TopEdge | Qt.BottomEdge))
+                h = d.edges & Qt.TopEdge ? bottom - y : clampTo(d.r.h + dy, minChatHeight, Math.min(maxH, s.y + s.h - d.r.y));
+        }
+        chatGhost = { x: x, y: y, w: w, h: h };
+    }
+
+    function finishChatDrag() {
+        const d = chatDrag, g = chatGhost;
+        chatDrag = null;
+        chatGhost = null;
+        if (!d || !g)
+            return;
+        if (d.mode === "resize")
+            setChatWindowSize(g.w, g.h);
+        moveBubbleToChat(g);
     }
     readonly property int maxImageSide: parseInt(pluginData.maxImageSide || "1280")
     readonly property string extraInstructions: pluginData.extraInstructions || ""
@@ -846,6 +994,8 @@ PluginComponent {
             cmd.push("--web");
         if (screenViewer)
             cmd.push("--screen");
+        if (screenViewer && viewScreen)
+            cmd.push("--monitor=" + monitorArg(viewScreen));   // always this monitor
         if (extraInstructions)
             cmd.push("--extra=" + extraInstructions);
         if (win)
@@ -1225,14 +1375,7 @@ PluginComponent {
             function finishDrag() {
                 // Where did it land? Maybe on another monitor.
                 const target = root.screenAt(ghostX + root.bubbleSize / 2, ghostY + root.bubbleSize / 2) ?? root.bubbleScreen;
-                const to = root.workRect(target);
-                root.bubbleScreenName = target?.name ?? "";
-                root.bubbleRight = root.clampRight(to.x + to.w - ghostX - root.bubbleSize);
-                root.bubbleBottom = root.clampBottom(to.y + to.h - ghostY - root.bubbleSize);
-                if (target?.name)
-                    pluginService?.savePluginData("duxAi", "bubbleScreen", target.name);
-                pluginService?.savePluginData("duxAi", "bubbleRight", Math.round(root.bubbleRight));
-                pluginService?.savePluginData("duxAi", "bubbleBottom", Math.round(root.bubbleBottom));
+                root.putBubble(target, ghostX, ghostY);
                 dragged = false;
             }
             // If the system takes the mouse away mid-drag, still put the bubble where it was.
@@ -1278,6 +1421,9 @@ PluginComponent {
                 chatFrame.scale = 0.85;      // start state first, so it never flashes at full size
                 chatFrame.opacity = 0;
                 growAnim.restart();
+            } else {
+                root.chatDrag = null;        // closed mid-drag: forget it
+                root.chatGhost = null;
             }
         }
         Timer {
@@ -1368,6 +1514,19 @@ PluginComponent {
                 y: bubbleMouse.ghostY - dragLayer.area.y
                 hovered: true
             }
+
+            // DMS: outline of where the bubble chat goes while you move/resize it.
+            Rectangle {
+                visible: root.chatGhost !== null
+                x: (root.chatGhost?.x ?? 0) - dragLayer.area.x
+                y: (root.chatGhost?.y ?? 0) - dragLayer.area.y
+                width: root.chatGhost?.w ?? 0
+                height: root.chatGhost?.h ?? 0
+                radius: Theme.windowRadius
+                color: Theme.withAlpha(root.accent, 0.12)
+                border.width: 2
+                border.color: Theme.withAlpha(root.accent, 0.8)
+            }
         }
     }
 
@@ -1455,6 +1614,67 @@ PluginComponent {
                 z: 100
             }
 
+            // Bubble chat: drag the header (anywhere but its buttons) to move it.
+            // Below the header's buttons, so they still get their clicks.
+            MouseArea {
+                enabled: root.bubbleChatShown
+                z: -1
+                x: -PopoutMetrics.contentPadding
+                y: -PopoutMetrics.contentPadding
+                width: win.width + 2 * PopoutMetrics.contentPadding
+                height: headerRow.height + PopoutMetrics.contentPadding + Theme.spacingS / 2
+                cursorShape: root.chatGhost ? Qt.ClosedHandCursor : Qt.ArrowCursor
+                onPressed: mouse => {
+                    root.beginChatDrag("move", 0, mapToItem(null, mouse.x, mouse.y));
+                    if (root.onWindows)
+                        mouse.accepted = false;     // Windows moves the window itself from here on
+                }
+                onPositionChanged: mouse => root.moveChatDrag(mapToItem(null, mouse.x, mouse.y))
+                onReleased: root.finishChatDrag()
+                onCanceled: root.finishChatDrag()
+            }
+
+            // Resize at the window's edges and corners (floating chats only).
+            Item {
+                anchors.fill: parent
+                anchors.margins: -PopoutMetrics.contentPadding   // the window's edge
+                z: 150
+                visible: root.chatResizable
+
+                Repeater {
+                    // edges, cursor
+                    model: [
+                        [Qt.TopEdge, Qt.SizeVerCursor], [Qt.BottomEdge, Qt.SizeVerCursor],
+                        [Qt.LeftEdge, Qt.SizeHorCursor], [Qt.RightEdge, Qt.SizeHorCursor],
+                        [Qt.TopEdge | Qt.LeftEdge, Qt.SizeFDiagCursor], [Qt.BottomEdge | Qt.RightEdge, Qt.SizeFDiagCursor],
+                        [Qt.TopEdge | Qt.RightEdge, Qt.SizeBDiagCursor], [Qt.BottomEdge | Qt.LeftEdge, Qt.SizeBDiagCursor]
+                    ]
+                    delegate: MouseArea {
+                        id: grip
+                        required property var modelData
+                        readonly property int edges: modelData[0]
+                        readonly property bool corner: (edges & (Qt.LeftEdge | Qt.RightEdge)) && (edges & (Qt.TopEdge | Qt.BottomEdge))
+                        readonly property real t: 6          // thickness of an edge
+                        readonly property real c: 16         // size of a corner
+                        visible: root.canResize(edges)
+                        width: (edges & (Qt.LeftEdge | Qt.RightEdge)) ? (corner ? c : t) : parent.width - 2 * c
+                        height: (edges & (Qt.TopEdge | Qt.BottomEdge)) ? (corner ? c : t) : parent.height - 2 * c
+                        x: (edges & Qt.LeftEdge) ? 0 : (edges & Qt.RightEdge) ? parent.width - width : c
+                        y: (edges & Qt.TopEdge) ? 0 : (edges & Qt.BottomEdge) ? parent.height - height : c
+                        z: corner ? 1 : 0
+                        cursorShape: modelData[1]
+                        onPressed: mouse => {
+                            root.beginChatDrag("resize", edges, mapToItem(null, mouse.x, mouse.y));
+                            if (root.onWindows)
+                                mouse.accepted = false;
+                        }
+                        onPositionChanged: mouse => root.moveChatDrag(mapToItem(null, mouse.x, mouse.y))
+                        onReleased: root.finishChatDrag()
+                        onCanceled: root.finishChatDrag()
+                    }
+                }
+            }
+
             // Click anywhere next to the gear menu: close it (the click does nothing else).
             MouseArea {
                 visible: root.quickSettingsOpen
@@ -1502,6 +1722,65 @@ PluginComponent {
                         checked: root.screenViewer
                         onToggled: root.setQuick("screenViewer", !root.screenViewer)
                     }
+                    // Which monitor the screen viewer looks at (only with 2+ monitors).
+                    Column {
+                        id: monitorPick
+                        visible: root.screenViewer && root.sortedScreens.length > 1
+                        width: parent.width
+                        leftPadding: 38                 // lines up with the labels above
+                        bottomPadding: 8
+                        spacing: 6
+                        property int hovered: -1       // chip under the mouse (its hint is shown)
+                        readonly property var choices: [""].concat(root.sortedScreens.map(s => s.name))
+                        readonly property int chosen: root.viewScreen ? choices.indexOf(root.viewScreen.name) : 0
+                        function hint(i) {
+                            if (i <= 0)
+                                return "Looks at the monitor with your active window";
+                            const s = root.sortedScreens[i - 1];
+                            const n = root.sortedScreens.length;
+                            const where = i === 1 ? " (left)" : i === n ? " (right)" : "";
+                            return "Always looks at monitor " + i + where + (s?.model ? " · " + s.model : "");
+                        }
+
+                        Row {
+                            spacing: 6
+                            Repeater {
+                                model: monitorPick.choices
+                                delegate: Rectangle {
+                                    required property int index
+                                    required property var modelData
+                                    readonly property bool sel: index === monitorPick.chosen
+                                    width: Math.max(32, chipText.implicitWidth + 20)
+                                    height: 26
+                                    radius: 13
+                                    color: sel ? root.accent : Theme.withAlpha(Theme.onSurface, chipMouse.containsMouse ? 0.14 : 0.07)
+                                    StyledText {
+                                        id: chipText
+                                        anchors.centerIn: parent
+                                        text: index === 0 ? "Active" : String(index)
+                                        font.pixelSize: Theme.fontSizeSmall
+                                        font.weight: Font.Medium
+                                        color: sel ? "white" : Theme.onSurface
+                                    }
+                                    MouseArea {
+                                        id: chipMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onContainsMouseChanged: monitorPick.hovered = containsMouse ? index : (monitorPick.hovered === index ? -1 : monitorPick.hovered)
+                                        onClicked: root.setQuick("viewMonitor", modelData)
+                                    }
+                                }
+                            }
+                        }
+                        StyledText {
+                            width: parent.width - parent.leftPadding - 8
+                            text: monitorPick.hint(monitorPick.hovered >= 0 ? monitorPick.hovered : monitorPick.chosen)
+                            wrapMode: Text.WordWrap
+                            font.pixelSize: Theme.fontSizeSmall
+                            color: Theme.onSurfaceVariant
+                        }
+                    }
                     SwitchRow {
                         width: parent.width
                         icon: "chat_bubble"
@@ -1519,6 +1798,7 @@ PluginComponent {
 
                 // ---- header ----
                 RowLayout {
+                    id: headerRow
                     Layout.fillWidth: true
                     spacing: 2
 

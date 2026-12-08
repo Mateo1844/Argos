@@ -124,6 +124,12 @@ Works on Windows 10 (1809 or newer) and Windows 11.
 
 On Windows, click 📌 in the chat to **pin** it: it then stays open when you click elsewhere.
 
+**Move and resize the bubble chat:** drag its header to move it (also to another monitor, and
+also when pinned); the bubble moves along, so the chat opens there next time. Drag an edge or
+corner to resize it; the size is remembered (default 460 × 600). On Linux an outline shows where
+it goes and the chat jumps there when you let go. On Windows the tray chat can be resized too,
+at its top and left edges.
+
 In the chat, **Enter** sends, **Shift+Enter** adds a new line, and the stop button cancels an
 answer. Selecting another region for a follow-up question just works; the old one doesn't come back.
 
@@ -138,6 +144,9 @@ On Windows, "selected text" briefly presses Ctrl+C for you and then puts your cl
 - **Screen viewer** (on/off with ⚙): when you ask about something you didn't select, Claude can
   take a screenshot of your active window by itself. The chat shows "Looking at your screen…"
   while it does. Argos's own windows are hidden first, so they never block the view.
+  With more than one monitor, ⚙ also lets you choose which one it looks at: **Active** (the
+  monitor with your active window) or a fixed monitor (**1** is the leftmost). A fixed monitor
+  is always captured whole, so the chat can sit on monitor 2 while Claude watches monitor 1.
 
 ## Agent mode
 

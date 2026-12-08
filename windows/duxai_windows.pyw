@@ -200,6 +200,14 @@ class Bridge(QObject):
         screen = QGuiApplication.screenAt(QCursorPos()) or QGuiApplication.primaryScreen()
         return screen.availableGeometry()
 
+    @Slot(result=bool)
+    def mouseDown(self):
+        """Is the (main) mouse button held down? Used to see when you let go
+        after moving/resizing the chat (Windows does that without telling Qt)."""
+        if IS_WINDOWS:
+            return winutil.main_button_down()
+        return bool(QGuiApplication.mouseButtons() & Qt.LeftButton)
+
     @Slot(QObject)
     def forceForeground(self, window):
         if IS_WINDOWS:

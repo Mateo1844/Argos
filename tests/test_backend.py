@@ -276,6 +276,23 @@ class BackendTest(unittest.TestCase):
         config = json.loads(argv[argv.index("--mcp-config") + 1])
         self.assertEqual(config["mcpServers"]["duxai"]["env"]["DUXAI_TARGET_WINDOW"], "4242")
 
+    def test_chosen_monitor_reaches_screen_tool(self):
+        self.run_backend("ask", "--screen", "--monitor=DP-2", "--", "what's this?")
+        self.run_backend("ask", "--screen", "--", "and now?")
+        chosen, active = self.calls()[0]["argv"], self.calls()[1]["argv"]
+        config = json.loads(chosen[chosen.index("--mcp-config") + 1])
+        self.assertEqual(config["mcpServers"]["duxai"]["env"]["DUXAI_MONITOR"], "DP-2")
+        self.assertIn("monitor the user picked", chosen[chosen.index("--system-prompt") + 1])
+        config = json.loads(active[active.index("--mcp-config") + 1])
+        self.assertNotIn("DUXAI_MONITOR", config["mcpServers"]["duxai"].get("env", {}))
+
+    def test_screen_tool_describes_chosen_monitor(self):
+        msgs = [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}]
+        out = subprocess.run([sys.executable, str(BACKEND), "mcp"], input=json.dumps(msgs[0]) + "\n",
+                             capture_output=True, text=True, env=dict(self.env, DUXAI_MONITOR="DP-2"),
+                             timeout=30).stdout
+        self.assertIn("monitor the user chose", json.loads(out)["result"]["tools"][0]["description"])
+
     def test_screen_tool_knows_app_pid(self):
         """Windows: the screenshot tool hides the Argos windows of this process id."""
         env = dict(self.env, DUXAI_APP_PID="777")
