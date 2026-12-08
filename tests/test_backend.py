@@ -293,6 +293,37 @@ class BackendTest(unittest.TestCase):
                              timeout=30).stdout
         self.assertIn("monitor the user chose", json.loads(out)["result"]["tools"][0]["description"])
 
+    def test_own_screens_reach_screen_tool(self):
+        self.run_backend("ask", "--screen", "--own-screens=DP-1,HDMI-A-1", "--", "what's this?")
+        argv = self.calls()[0]["argv"]
+        config = json.loads(argv[argv.index("--mcp-config") + 1])
+        self.assertEqual(config["mcpServers"]["duxai"]["env"]["DUXAI_OWN_SCREENS"], "DP-1,HDMI-A-1")
+
+    def test_steps_aside_only_when_on_the_captured_monitor(self):
+        sys.path.insert(0, str(BACKEND.parent))
+        import duxai
+        saved = dict(os.environ)
+        try:
+            for key in ("DUXAI_OWN_SCREENS", "DUXAI_MONITOR", "DUXAI_HIDDEN_FROM_CAPTURE"):
+                os.environ.pop(key, None)
+            duxai.focused_output = lambda: "DP-1"
+            self.assertTrue(duxai.needs_hiding())                # unknown where Argos is: hide
+            os.environ["DUXAI_OWN_SCREENS"] = "DP-2"
+            self.assertFalse(duxai.needs_hiding())               # chat on DP-2, capturing DP-1
+            os.environ["DUXAI_OWN_SCREENS"] = "DP-1,DP-2"
+            self.assertTrue(duxai.needs_hiding())                # bubble on the captured monitor
+            os.environ["DUXAI_MONITOR"] = "HDMI-A-1"
+            self.assertFalse(duxai.needs_hiding())               # picked monitor has no Argos window
+            os.environ["DUXAI_OWN_SCREENS"] = ""
+            os.environ.pop("DUXAI_MONITOR")
+            self.assertFalse(duxai.needs_hiding())               # no Argos windows shown at all
+            duxai.focused_output = lambda: ""
+            os.environ["DUXAI_OWN_SCREENS"] = "DP-2"
+            self.assertTrue(duxai.needs_hiding())                # can't tell what's captured: hide
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+
     def test_screen_tool_knows_app_pid(self):
         """Windows: the screenshot tool hides the Argos windows of this process id."""
         env = dict(self.env, DUXAI_APP_PID="777")

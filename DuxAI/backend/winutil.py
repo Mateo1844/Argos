@@ -38,6 +38,7 @@ user32.SetForegroundWindow.argtypes = [HWND]
 user32.MonitorFromWindow.argtypes = [HWND, wintypes.DWORD]
 user32.MonitorFromWindow.restype = wintypes.HMONITOR
 user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_void_p]
+user32.SetWindowDisplayAffinity.argtypes = [HWND, wintypes.DWORD]
 user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
 user32.MonitorFromPoint.restype = wintypes.HMONITOR
 user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
@@ -160,6 +161,19 @@ def keep_on_top(hwnds):
     for hwnd in hwnds:
         if hwnd and user32.IsWindowVisible(hwnd):
             user32.SetWindowPos(HWND(hwnd), HWND_TOPMOST, 0, 0, 0, 0, flags)
+
+
+def can_hide_from_capture():
+    """Windows 10 version 2004 (build 19041) and later can leave a window out of screenshots."""
+    import sys
+    return sys.getwindowsversion().build >= 19041
+
+
+def hide_from_capture(hwnd, on):
+    """Leave this window out of screenshots (it stays on screen as usual).
+    Only works on this process's own windows. Returns True on success."""
+    WDA_NONE, WDA_EXCLUDEFROMCAPTURE = 0x00, 0x11
+    return bool(user32.SetWindowDisplayAffinity(HWND(hwnd), WDA_EXCLUDEFROMCAPTURE if on else WDA_NONE))
 
 
 def disable_transitions(hwnd):

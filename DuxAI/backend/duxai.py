@@ -480,13 +480,15 @@ def supported_flags(claude):
     return set(flags)
 
 
-def mcp_config(target_window="", monitor=""):
+def mcp_config(target_window="", monitor="", own_screens=None):
     """Our own tiny tool server (this script with `mcp`): gives Claude view_screen.
 
     target_window (Windows): handle of the window the user was looking at, so a
     screenshot shows that window and not the chat window in front of it.
     monitor: the monitor the user picked for the screen viewer (output name
     like "DP-1", or on Windows "@x,y", a point on it); "" = the active one.
+    own_screens (DMS): monitors with an Argos window on them (None = unknown),
+    so it only steps aside when it is on the monitor being captured.
     """
     server = {"type": "stdio", "command": sys.executable, "args": [str(Path(__file__).resolve()), "mcp"]}
     env = {}
@@ -494,8 +496,12 @@ def mcp_config(target_window="", monitor=""):
         env["DUXAI_TARGET_WINDOW"] = str(target_window)
     if monitor:
         env["DUXAI_MONITOR"] = monitor
-    if os.environ.get("DUXAI_APP_PID"):        # Windows app: its windows get hidden while screenshotting
-        env["DUXAI_APP_PID"] = os.environ["DUXAI_APP_PID"]
+    if own_screens is not None:
+        env["DUXAI_OWN_SCREENS"] = ",".join(own_screens)
+    for key in ("DUXAI_APP_PID",               # Windows app: its windows get hidden while screenshotting...
+                "DUXAI_HIDDEN_FROM_CAPTURE"):  # ...or left out of the screenshot (Windows 10 2004+)
+        if os.environ.get(key):
+            env[key] = os.environ[key]
     if env:
         server["env"] = env
     return json.dumps({"mcpServers": {"duxai": server}})
@@ -518,7 +524,7 @@ def screen_prompt(screen, monitor=""):
 
 
 def build_command(claude, flags, model, effort, session_id, web, extra_prompt, screen=False, target_window="",
-                  monitor=""):
+                  monitor="", own_screens=None):
     system = SYSTEM_PROMPT + screen_prompt(screen, monitor)
     system += ("\n\n" + extra_prompt.strip() if extra_prompt.strip() else "")
     cmd = [
@@ -539,7 +545,7 @@ def build_command(claude, flags, model, effort, session_id, web, extra_prompt, s
     if allowed:
         cmd += ["--allowedTools", ",".join(allowed)]
     if screen:
-        cmd += ["--mcp-config", mcp_config(target_window, monitor)]
+        cmd += ["--mcp-config", mcp_config(target_window, monitor, own_screens)]
     cmd += [f for f in LEAN_FLAGS if f in flags and not (screen and f == "--safe-mode")]
     if session_id:
         cmd += ["--resume", session_id]
@@ -586,7 +592,7 @@ def permission_rules(level, trusted, ask_dirs, deny_dirs, screen=False):
 
 
 def build_agent_command(claude, flags, model, effort, session_id, extra_prompt, rules, screen=False,
-                        target_window="", monitor=""):
+                        target_window="", monitor="", own_screens=None):
     """Agent mode: Claude Code with its normal tools, your settings and MCP
     servers, and every permission question sent to us (shown as buttons)."""
     system = AGENT_PROMPT + screen_prompt(screen, monitor)
@@ -606,7 +612,7 @@ def build_agent_command(claude, flags, model, effort, session_id, extra_prompt, 
     if "--effort" in flags and effort:
         cmd += ["--effort", effort]
     if screen:
-        cmd += ["--mcp-config", mcp_config(target_window, monitor)]
+        cmd += ["--mcp-config", mcp_config(target_window, monitor, own_screens)]
     if session_id:
         cmd += ["--resume", session_id]
     return cmd
@@ -712,14 +718,15 @@ def cmd_ask(args):
     # --- run claude ---
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     flags = supported_flags(claude)
+    own_screens = None if args.own_screens is None else [n for n in args.own_screens.split(",") if n]
     if args.agent:
         rules = permission_rules(args.perm, args.trusted, args.ask_dirs, args.deny_dirs, args.screen)
         cmd = build_agent_command(claude, flags, args.model, args.effort, session_id, args.extra, rules,
-                                  args.screen, args.target_window, args.monitor)
+                                  args.screen, args.target_window, args.monitor, own_screens)
         cwd, env = Path.home(), None   # so "~/Downloads" etc. are inside its working folder
     else:
         cmd = build_command(claude, flags, args.model, args.effort, session_id, args.web, args.extra,
-                            args.screen, args.target_window, args.monitor)
+                            args.screen, args.target_window, args.monitor, own_screens)
         cwd, env = WORK_DIR, lean_env(args.screen)
     errfile = tempfile.TemporaryFile(mode="w+")
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -950,9 +957,41 @@ def active_window():
     return app, title.strip()
 
 
+def focused_output():
+    """Name of the focused monitor (niri / Hyprland), or "" if unknown."""
+    try:
+        if shutil.which("niri"):
+            out = subprocess.run(["niri", "msg", "--json", "focused-output"],
+                                 capture_output=True, text=True, **SP, timeout=3)
+            return (json.loads(out.stdout or "null") or {}).get("name") or ""
+        if shutil.which("hyprctl"):
+            out = subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True, text=True, **SP, timeout=3)
+            return next((m.get("name", "") for m in json.loads(out.stdout or "[]") if m.get("focused")), "")
+    except (OSError, ValueError, subprocess.SubprocessError, AttributeError):
+        pass
+    return ""
+
+
+def needs_hiding():
+    """Do Argos's windows have to step aside for this screenshot?
+
+    Windows 10 2004+: no, the app leaves them out of the screenshot.
+    DMS: only when one of them is on the monitor being captured (the one
+    the user picked, else the focused one). If either is unknown: yes."""
+    if IS_WINDOWS:
+        return not os.environ.get("DUXAI_HIDDEN_FROM_CAPTURE")
+    own = os.environ.get("DUXAI_OWN_SCREENS")
+    if own is None:
+        return True
+    target = os.environ.get("DUXAI_MONITOR") or focused_output()
+    return not target or target in own.split(",")
+
+
 def hide_own_windows():
-    """Hide the chat (and bubble) so they don't cover the screenshot.
-    Returns something to pass to show_own_windows()."""
+    """Hide the chat (and bubble) so they don't cover the screenshot, if they
+    would. Returns something to pass to show_own_windows()."""
+    if not needs_hiding():
+        return None
     if IS_WINDOWS:
         import winutil
         pid = int(os.environ.get("DUXAI_APP_PID") or 0)
@@ -962,7 +1001,7 @@ def hide_own_windows():
     if shutil.which("dms"):
         subprocess.run(["dms", "ipc", "call", "widget", "openWith", "duxAi", "screenshot-hide"],
                        capture_output=True, timeout=5, **SP)
-        time.sleep(0.4)     # let the popout's closing animation finish
+        time.sleep(0.4)     # let them step aside (a short animation)
         return True
     return None
 
@@ -1197,6 +1236,8 @@ def main(argv=None):
     ask.add_argument("--agent", action="store_true", help="let Claude use your computer (asks first)")
     ask.add_argument("--screen", action="store_true", help="let Claude look at your screen when needed")
     ask.add_argument("--target-window", default="", help="Windows: handle of the window to screenshot")
+    ask.add_argument("--own-screens", default=None, help="DMS: monitors with an Argos window on them "
+                                                          "(comma-separated), so screenshots of others don't hide it")
     ask.add_argument("--monitor", default="", help="screen viewer: always look at this monitor "
                                                      "(output name, or on Windows @x,y)")
     ask.add_argument("--perm", default="ask_changes", choices=["ask_all", "ask_changes", "trusted"])

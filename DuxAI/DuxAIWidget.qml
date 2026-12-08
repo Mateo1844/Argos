@@ -819,6 +819,10 @@ PluginComponent {
     onBusyChanged: {
         if (!busy && !chatVisible)
             unreadAnswer = true;
+        // Windows: while Claude may look at the screen, its screenshots leave
+        // Argos out (instead of hiding the windows for a moment).
+        if (onWindows)
+            dux.setHiddenFromCapture(busy && screenViewer);
     }
     readonly property string trayState: busy ? "busy" : unreadAnswer ? "done" : ""
     onTrayStateChanged: {
@@ -844,20 +848,61 @@ PluginComponent {
         focusTimer.restart();
     }
 
-    // While Claude takes a screenshot (screen viewer), our windows step aside.
+    // While Claude takes a screenshot (screen viewer), our windows step aside
+    // (DMS; Windows leaves them out of the screenshot instead). The backend
+    // only asks for this when one of them is on the monitor being captured:
+    // the monitors they're on are sent along with each question.
+    function ownScreenNames() {
+        const names = [];
+        if (floatingBubble || bubbleChatOpen)
+            names.push(bubbleScreen?.name ?? "");
+        if (interactionActive)
+            names.push(parentScreen?.name ?? "");
+        return names.filter((n, i) => n && names.indexOf(n) === i);
+    }
+
     property bool hidingForScreenshot: false
     property var shownBeforeScreenshot: null
+    // 0 = normal, 1 = stepped aside: the bubble chat shrinks back into the
+    // bubble and fades, the bubble fades; then they're hidden for the shot.
+    property real asideProgress: 0
+
+    NumberAnimation {
+        id: stepAsideAnim
+        target: root
+        property: "asideProgress"
+        to: 1
+        duration: 150
+        easing.type: Easing.InCubic
+        onFinished: {
+            root.hidingForScreenshot = true;
+            root.bubbleChatOpen = false;
+        }
+    }
+    NumberAnimation {
+        id: stepBackAnim
+        target: root
+        property: "asideProgress"
+        to: 0
+        duration: 150
+        easing.type: Easing.OutCubic
+    }
 
     function hideForScreenshot() {
         shownBeforeScreenshot = { popout: root.interactionActive, bubbleChat: bubbleChatOpen };
-        hidingForScreenshot = true;
-        bubbleChatOpen = false;
         if (root.interactionActive)
-            root.closePopout();
+            root.closePopout();          // the bar popout has its own closing animation
+        stepBackAnim.stop();
+        stepAsideAnim.restart();
     }
 
     function restoreAfterScreenshot() {
+        stepAsideAnim.stop();
         hidingForScreenshot = false;        // bubble back first, the chat right after
+        if (shownBeforeScreenshot?.bubbleChat)
+            asideProgress = 0;              // the chat grows out of the bubble again by itself
+        else
+            stepBackAnim.restart();         // just the bubble: fade back in
         reopenTimer.restart();
     }
 
@@ -996,6 +1041,8 @@ PluginComponent {
             cmd.push("--screen");
         if (screenViewer && viewScreen)
             cmd.push("--monitor=" + monitorArg(viewScreen));   // always this monitor
+        if (screenViewer && !onWindows)
+            cmd.push("--own-screens=" + ownScreenNames().join(","));   // only step aside on these
         if (extraInstructions)
             cmd.push("--extra=" + extraInstructions);
         if (win)
@@ -1323,7 +1370,8 @@ PluginComponent {
         BubbleFace {
             anchors.fill: parent
             hovered: bubbleMouse.containsMouse
-            opacity: bubbleMouse.dragged ? 0 : 1      // only the copy under the mouse shows while dragging
+            opacity: (bubbleMouse.dragged ? 0 : 1) * (1 - root.asideProgress)   // only the copy under the mouse shows while dragging
+            scale: 1 - 0.3 * root.asideProgress       // stepping aside for a screenshot
         }
 
         MouseArea {
@@ -1452,34 +1500,43 @@ PluginComponent {
         implicitWidth: cw
         implicitHeight: ch
 
+        // Stepping aside for a screenshot: shrinks back towards the bubble and fades.
         Item {
-            id: chatFrame
+            id: asideFrame
             anchors.fill: parent
-            // Grows out of the bubble's corner.
-            transformOrigin: bubbleChat.lowerHalf ? (bubbleChat.rightHalf ? Item.BottomRight : Item.BottomLeft)
-                                                  : (bubbleChat.rightHalf ? Item.TopRight : Item.TopLeft)
-            ParallelAnimation {
-                id: growAnim
-                NumberAnimation { target: chatFrame; property: "scale"; from: 0.85; to: 1; duration: 160; easing.type: Easing.OutCubic }
-                NumberAnimation { target: chatFrame; property: "opacity"; from: 0; to: 1; duration: 120 }
-            }
+            transformOrigin: chatFrame.transformOrigin
+            scale: 1 - 0.15 * root.asideProgress
+            opacity: 1 - root.asideProgress
 
-            Rectangle {
+            Item {
+                id: chatFrame
                 anchors.fill: parent
-                radius: Theme.windowRadius
-                color: Theme.surfaceContainer
-                border.width: 1
-                border.color: Theme.withAlpha(Theme.onSurface, 0.08)
-            }
-            Loader {
-                id: chatLoader
-                x: bubbleChat.pad
-                y: bubbleChat.pad
-                width: parent.width - 2 * bubbleChat.pad
-                active: bubbleChat.visible
-                focus: true
-                sourceComponent: root.popoutContent
-                Keys.onEscapePressed: root.closeBubbleChat()
+                // Grows out of the bubble's corner.
+                transformOrigin: bubbleChat.lowerHalf ? (bubbleChat.rightHalf ? Item.BottomRight : Item.BottomLeft)
+                                                      : (bubbleChat.rightHalf ? Item.TopRight : Item.TopLeft)
+                ParallelAnimation {
+                    id: growAnim
+                    NumberAnimation { target: chatFrame; property: "scale"; from: 0.85; to: 1; duration: 160; easing.type: Easing.OutCubic }
+                    NumberAnimation { target: chatFrame; property: "opacity"; from: 0; to: 1; duration: 120 }
+                }
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: Theme.windowRadius
+                    color: Theme.surfaceContainer
+                    border.width: 1
+                    border.color: Theme.withAlpha(Theme.onSurface, 0.08)
+                }
+                Loader {
+                    id: chatLoader
+                    x: bubbleChat.pad
+                    y: bubbleChat.pad
+                    width: parent.width - 2 * bubbleChat.pad
+                    active: bubbleChat.visible
+                    focus: true
+                    sourceComponent: root.popoutContent
+                    Keys.onEscapePressed: root.closeBubbleChat()
+                }
             }
         }
     }

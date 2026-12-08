@@ -143,7 +143,9 @@ On Windows, "selected text" briefly presses Ctrl+C for you and then puts your cl
   - **File Explorer:** *Folder Options → View → Display the full path in the title bar*.
 - **Screen viewer** (on/off with ⚙): when you ask about something you didn't select, Claude can
   take a screenshot of your active window by itself. The chat shows "Looking at your screen…"
-  while it does. Argos's own windows are hidden first, so they never block the view.
+  while it does. Argos's own windows never block the view: on Windows (10 version 2004 or newer)
+  they're simply left out of the screenshot, so nothing flickers. On Linux they briefly shrink
+  away, but only when they're on the monitor being captured.
   With more than one monitor, ⚙ also lets you choose which one it looks at: **Active** (the
   monitor with your active window) or a fixed monitor (**1** is the leftmost). A fixed monitor
   is always captured whole, so the chat can sit on monitor 2 while Claude watches monitor 1.
