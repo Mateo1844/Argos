@@ -20,6 +20,8 @@ to shrink big screenshots).
 
 import argparse
 import base64
+import hashlib
+import math
 import json
 import os
 import re
@@ -31,6 +33,7 @@ import tempfile
 import threading
 import time
 import uuid
+from fractions import Fraction
 from pathlib import Path
 
 # ---------------------------------------------------------------- paths ----
@@ -75,6 +78,9 @@ SCREEN_PROMPT = (
     "something on their screen that they didn't attach and the window title "
     "isn't enough. Don't mention the tool, just answer."
 )
+# Added when the user picked a fixed monitor for the screen viewer.
+MONITOR_PROMPT = ("view_screen always shows the whole monitor the user picked for you (which may not be "
+                  "the one with the active window).")
 SCREEN_TOOL = "mcp__duxai__view_screen"
 
 # Always blocked in agent mode, whatever the user clicks.
@@ -103,6 +109,215 @@ def emit(**obj):
 
 def now():
     return int(time.time())
+
+
+# ------------------------------------------------------------------ math --
+# The chat can't run LaTeX, so formulas in an answer ($...$, $$...$$, \(...\),
+# \[...\]) are drawn as small vector images (with the pure-Python package
+# ziamath, STIX math font) in the chat's text colour and size, and shown in
+# place of the code. The answer itself keeps the LaTeX (copy button, history).
+
+
+_FENCE = re.compile(r"```.*?(?:```|$)|`[^`\n]*`", re.S)
+_MATH = re.compile(
+    r"\$\$(?P<d1>.+?)\$\$"                              # $$ display $$
+    r"|\\\[(?P<d2>.+?)\\\]"                             # \[ display \]
+    r"|\\\((?P<i2>.+?)\\\)"                             # \( inline \)
+    r"|(?<![\\$\w])\$(?P<i1>[^\s$](?:[^$\n]*?[^\s$\\])?)\$(?!\d)",   # $inline$ (not "$5 and $10")
+    re.S)
+
+
+def split_math(text):
+    """[("text", str) | ("math", latex, display)] pieces; code is left alone."""
+    pieces, pos = [], 0
+    # Look for formulas with code blanked out (same length, so positions match).
+    masked = _FENCE.sub(lambda m: "\0" * len(m.group(0)), text)
+    for m in _MATH.finditer(masked):
+        if "\0" in m.group(0):
+            continue
+        if m.start() > pos:
+            pieces.append(("text", text[pos:m.start()]))
+        latex = next(g for g in m.groups() if g is not None).strip()
+        pieces.append(("math", latex, bool(m.group("d1") or m.group("d2")), text[m.start():m.end()]))
+        pos = m.end()
+    if pos < len(text):
+        pieces.append(("text", text[pos:]))
+    return pieces
+
+
+MATH_VERSION = 5    # bump when formulas are drawn differently: old drawings are then deleted
+
+
+def _maybe_math(text):
+    return "$" in text or "\\(" in text or "\\[" in text
+
+
+def render_math(text, style):
+    """The answer as pieces for the chat: {"t": text} or a formula {"m": latex,
+    "raw": formula as written, "display": bool, "src": SVG file, "w", "h": size
+    in screen-independent px}. None if there's no math or it can't be drawn
+    (the text then shows as is). style = "COLOR,FONT_PX,X_HEIGHT_PX,SCALE",
+    where SCALE is the scaling of the screen the chat is on (1.25 at 125%)."""
+    if not style or not _maybe_math(text):
+        return None
+    pieces = split_math(text)
+    if not any(p[0] == "math" for p in pieces):
+        return None
+    try:
+        import ziamath
+        color, size, xheight, scale = style.split(",")
+        size, xheight, scale = float(size), float(xheight), min(max(float(scale), 1.0), 4.0)
+    except (ImportError, ValueError):
+        return None
+    ziamath.config.svg2 = False        # plain SVG 1.1: Qt can't draw <symbol>/<use>
+    folder = DATA_DIR / f"math-v{MATH_VERSION}"     # drawings are reused (history, streaming)
+    if not folder.exists():
+        for old in [DATA_DIR / "math", *DATA_DIR.glob("math-v*")]:     # drawn by an older version
+            shutil.rmtree(old, ignore_errors=True)
+        folder.mkdir(parents=True, exist_ok=True)
+    out = []
+    for piece in pieces:
+        if piece[0] == "text":
+            out.append({"t": piece[1]})
+            continue
+        _, latex, display, raw = piece
+        path = folder / (hashlib.sha1(f"{latex}|{display}|{style}".encode()).hexdigest()[:16] + ".svg")
+        try:
+            if not path.exists():
+                path.write_text(_draw_math(ziamath, latex, display, color, size, xheight, scale), encoding="utf-8")
+            # The file's size is in screen pixels; the chat wants it unscaled.
+            pw, ph = re.search(r'width="(\d+)" height="(\d+)"', path.read_text(encoding="utf-8")).groups()
+            out.append({"m": latex, "raw": raw, "display": display, "src": path.as_uri(),
+                        "w": round(int(pw) / scale), "h": round(int(ph) / scale)})
+        except Exception:  # noqa: BLE001 - a formula ziamath can't draw stays as code
+            out.append({"t": raw})
+    return out
+
+
+def count_math(text):
+    """How many complete formulas the text has (cheap; for streaming)."""
+    return sum(1 for p in split_math(text) if p[0] == "math") if _maybe_math(text) else 0
+
+
+def _draw_math(ziamath, latex, display, color, size, xheight, scale):
+    """SVG of one formula, sized so the chat can show it pixel for pixel.
+
+    Qt rounds an image in rich text to whole px, so the size must be whole px
+    *and* whole screen pixels (at 125%: a multiple of 4 px = 5 screen pixels).
+    Anything else gets stretched by a fraction of a pixel, which blurs it."""
+    m = ziamath.Latex(latex, size=size * 1.08, color=color, inline=not display)
+    svg = m.svg()
+    w, h = m.getsize()
+    descent = -m.getyofst()
+    # The chat centres an image at half the x-height above the text's baseline:
+    # pad it so the formula's own baseline lands on the text's baseline.
+    diff = xheight - (h - descent) + descent
+    top, bottom = (diff, 0.0) if diff > 0 else (0.0, -diff)
+    vb = re.search(r'viewBox="([-\d.]+) ([-\d.]+) ([-\d.]+) ([-\d.]+)"', svg)
+    x0, y0, vw, vh = map(float, vb.groups())     # ziamath adds a 1 px margin all round
+    # Round the size up, padding evenly on both sides (keeps it lined up).
+    step = Fraction(scale).limit_denominator(8).denominator
+    step = step if step <= 5 else 1            # odd scalings (1.1...): whole px is the best we can do
+    W, H = (math.ceil(v / step - 1e-6) * step for v in (vw, vh + top + bottom))
+    left, top = (W - vw) / 2, top + (H - vh - top - bottom) / 2
+    svg = svg.replace(vb.group(0), f'viewBox="{x0 - left:.3f} {y0 - top:.3f} {W} {H}"', 1)
+    svg = re.sub(r'width="[\d.]+" height="[\d.]+"', f'width="{round(W * scale)}" height="{round(H * scale)}"', svg, count=1)
+    # A hair of outline: the math font is thin, and next to (hinted) UI text it
+    # looks grey and soft without it.
+    outline = size * 0.017
+    svg = _snap_bars(svg, y0 - top, scale, outline)
+    svg = re.sub(r"(<svg [^>]*>)", lambda g: g.group(1) + f'<g stroke="{color}" stroke-width="{outline:.3f}" '
+                 'stroke-linejoin="round">', svg, count=1)
+    return svg[:svg.rindex("</svg>")] + "</g></svg>"
+
+
+def _snap_bars(svg, top, scale, outline):
+    """Put the horizontal bars (fraction lines, root tops, minus and equals
+    signs) on whole screen pixels, like hinted text does. Otherwise a 1.4 px
+    line lands across two pixel rows and shows as a grey smear. top is the
+    image's top edge in SVG units (= px)."""
+    def bar(y1, y2):
+        """A bar's top and bottom, snapped (as thick as it looks with the outline)."""
+        rows = max(1, round((y2 - y1 + outline) * scale))
+        first = round(((y1 + y2) / 2 - top) * scale - rows / 2)
+        return top + first / scale, top + (first + rows) / scale
+
+    def rect(g):
+        y1, y2 = bar(float(g["y"]), float(g["y"]) + float(g["h"]))
+        return f'<rect x="{g["x"]}" y="{y1:.4f}" width="{g["w"]}" height="{y2 - y1:.4f}" stroke="none"'
+
+    def path(g):
+        """Paths that are only plain rectangles ("-", "="); others stay as they are."""
+        out = []
+        for sub in re.findall(r"M[^M]*", g[1]):
+            nums = [float(n) for n in re.findall(r"-?[\d.]+", sub)]
+            pts = list(zip(nums[::2], nums[1::2]))
+            ys = sorted({y for _, y in pts})
+            if re.sub(r"[-\d.\s]", "", sub).rstrip("Z") not in ("MLLL", "MLLLL") or len({x for x, _ in pts}) != 2 or len(ys) != 2:
+                return g[0]
+            y1, y2 = bar(*ys)
+            out.append(" ".join(f"{'L' if i else 'M'} {x} {y1 if y == ys[0] else y2:.4f}" for i, (x, y) in enumerate(pts)) + " Z")
+        return f'<path d="{" ".join(out)}" stroke="none"'
+
+    svg = re.sub(r'<rect x="(?P<x>[-\d.]+)" y="(?P<y>[-\d.]+)" width="(?P<w>[\d.]+)" height="(?P<h>[\d.]+)"', rect, svg)
+    return re.sub(r'<path d="([^"]*)"', path, svg)
+
+
+# --------------------------------------------------------- usage limits --
+# Claude Code reports how much of your subscription limits you've used with
+# every answer (a "rate_limit_event"). Argos keeps the last numbers in
+# limits.json so they're there when the chat opens.
+
+def parse_limits(info):
+    """{"five_hour": {"pct": 23.5, "resets_at": epoch_s}, "seven_day": {...}} from rate_limit_info."""
+    def window(util, resets):
+        if util is None:
+            return None
+        util = float(util)
+        pct = util * 100 if util <= 1 else util          # Claude Code sends 0-1
+        resets = int(resets or 0)
+        if resets > 10**12:                              # milliseconds -> seconds
+            resets //= 1000
+        return {"pct": round(min(pct, 100), 1), "resets_at": resets}
+
+    limits = {}
+    for key, w in (info.get("unifiedWindows") or {}).items():
+        if key in ("five_hour", "seven_day") and isinstance(w, dict):
+            win = window(w.get("utilization"), w.get("resetsAt"))
+            if win:
+                limits[key] = win
+    # Older Claude Code: one window per event, utilization only near the limit.
+    kind = info.get("rateLimitType")
+    if kind in ("five_hour", "seven_day") and kind not in limits:
+        win = window(info.get("utilization"), info.get("resetsAt"))
+        if win:
+            limits[kind] = win
+    return limits
+
+
+def save_limits(limits):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    path = DATA_DIR / "limits.json"
+    try:
+        old = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        old = {}
+    old.update(limits)
+    path.write_text(json.dumps(old), encoding="utf-8")
+
+
+def current_limits():
+    """Saved limits, without windows that have reset since."""
+    try:
+        saved = json.loads((DATA_DIR / "limits.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in saved.items() if isinstance(v, dict) and v.get("resets_at", 0) > now()}
+
+
+def cmd_limits(_args):
+    emit(type="limits", limits=current_limits())
+    return 0
 
 
 # --------------------------------------------------------------- chats -----
@@ -265,18 +480,28 @@ def supported_flags(claude):
     return set(flags)
 
 
-def mcp_config(target_window=""):
+def mcp_config(target_window="", monitor="", own_screens=None):
     """Our own tiny tool server (this script with `mcp`): gives Claude view_screen.
 
     target_window (Windows): handle of the window the user was looking at, so a
     screenshot shows that window and not the chat window in front of it.
+    monitor: the monitor the user picked for the screen viewer (output name
+    like "DP-1", or on Windows "@x,y", a point on it); "" = the active one.
+    own_screens (DMS): monitors with an Argos window on them (None = unknown),
+    so it only steps aside when it is on the monitor being captured.
     """
     server = {"type": "stdio", "command": sys.executable, "args": [str(Path(__file__).resolve()), "mcp"]}
     env = {}
     if target_window:
         env["DUXAI_TARGET_WINDOW"] = str(target_window)
-    if os.environ.get("DUXAI_APP_PID"):        # Windows app: its windows get hidden while screenshotting
-        env["DUXAI_APP_PID"] = os.environ["DUXAI_APP_PID"]
+    if monitor:
+        env["DUXAI_MONITOR"] = monitor
+    if own_screens is not None:
+        env["DUXAI_OWN_SCREENS"] = ",".join(own_screens)
+    for key in ("DUXAI_APP_PID",               # Windows app: its windows get hidden while screenshotting...
+                "DUXAI_HIDDEN_FROM_CAPTURE"):  # ...or left out of the screenshot (Windows 10 2004+)
+        if os.environ.get(key):
+            env[key] = os.environ[key]
     if env:
         server["env"] = env
     return json.dumps({"mcpServers": {"duxai": server}})
@@ -292,8 +517,15 @@ def lean_env(screen):
     return env
 
 
-def build_command(claude, flags, model, effort, session_id, web, extra_prompt, screen=False, target_window=""):
-    system = SYSTEM_PROMPT + ("\n\n" + SCREEN_PROMPT if screen else "")
+def screen_prompt(screen, monitor=""):
+    if not screen:
+        return ""
+    return "\n\n" + SCREEN_PROMPT + ("\n\n" + MONITOR_PROMPT if monitor else "")
+
+
+def build_command(claude, flags, model, effort, session_id, web, extra_prompt, screen=False, target_window="",
+                  monitor="", own_screens=None):
+    system = SYSTEM_PROMPT + screen_prompt(screen, monitor)
     system += ("\n\n" + extra_prompt.strip() if extra_prompt.strip() else "")
     cmd = [
         claude, "-p",
@@ -313,7 +545,7 @@ def build_command(claude, flags, model, effort, session_id, web, extra_prompt, s
     if allowed:
         cmd += ["--allowedTools", ",".join(allowed)]
     if screen:
-        cmd += ["--mcp-config", mcp_config(target_window)]
+        cmd += ["--mcp-config", mcp_config(target_window, monitor, own_screens)]
     cmd += [f for f in LEAN_FLAGS if f in flags and not (screen and f == "--safe-mode")]
     if session_id:
         cmd += ["--resume", session_id]
@@ -360,10 +592,10 @@ def permission_rules(level, trusted, ask_dirs, deny_dirs, screen=False):
 
 
 def build_agent_command(claude, flags, model, effort, session_id, extra_prompt, rules, screen=False,
-                        target_window=""):
+                        target_window="", monitor="", own_screens=None):
     """Agent mode: Claude Code with its normal tools, your settings and MCP
     servers, and every permission question sent to us (shown as buttons)."""
-    system = AGENT_PROMPT + ("\n\n" + SCREEN_PROMPT if screen else "")
+    system = AGENT_PROMPT + screen_prompt(screen, monitor)
     system += ("\n\n" + extra_prompt.strip() if extra_prompt.strip() else "")
     cmd = [
         claude, "-p",
@@ -380,7 +612,7 @@ def build_agent_command(claude, flags, model, effort, session_id, extra_prompt, 
     if "--effort" in flags and effort:
         cmd += ["--effort", effort]
     if screen:
-        cmd += ["--mcp-config", mcp_config(target_window)]
+        cmd += ["--mcp-config", mcp_config(target_window, monitor, own_screens)]
     if session_id:
         cmd += ["--resume", session_id]
     return cmd
@@ -486,14 +718,15 @@ def cmd_ask(args):
     # --- run claude ---
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     flags = supported_flags(claude)
+    own_screens = None if args.own_screens is None else [n for n in args.own_screens.split(",") if n]
     if args.agent:
         rules = permission_rules(args.perm, args.trusted, args.ask_dirs, args.deny_dirs, args.screen)
         cmd = build_agent_command(claude, flags, args.model, args.effort, session_id, args.extra, rules,
-                                  args.screen, args.target_window)
+                                  args.screen, args.target_window, args.monitor, own_screens)
         cwd, env = Path.home(), None   # so "~/Downloads" etc. are inside its working folder
     else:
         cmd = build_command(claude, flags, args.model, args.effort, session_id, args.web, args.extra,
-                            args.screen, args.target_window)
+                            args.screen, args.target_window, args.monitor, own_screens)
         cwd, env = WORK_DIR, lean_env(args.screen)
     errfile = tempfile.TemporaryFile(mode="w+")
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -553,6 +786,7 @@ def cmd_ask(args):
                     "parent_tool_use_id": None, "session_id": session_id or ""})
 
     text, result, thinking_sent, steps = "", None, False, []
+    math_count = 0                     # formulas drawn so far while streaming
     try:
         for line in proc.stdout:
             try:
@@ -569,6 +803,11 @@ def cmd_ask(args):
                     if delta.get("type") == "text_delta":
                         text += delta.get("text", "")
                         emit(type="text", text=delta.get("text", ""))
+                        if args.math and count_math(text) != math_count:     # a formula just completed
+                            math_count = count_math(text)
+                            pieces = render_math(text, args.math)
+                            if pieces:
+                                emit(type="math", math=pieces)
                     elif delta.get("type") == "thinking_delta" and not thinking_sent:
                         thinking_sent = True
                         emit(type="status", text="Thinking…")
@@ -603,6 +842,11 @@ def cmd_ask(args):
                     send_to_claude({"type": "control_response", "response": {
                         "subtype": "error", "request_id": ev.get("request_id"),
                         "error": "Not supported by Argos"}})
+            elif kind == "rate_limit_event":
+                limits = parse_limits(ev.get("rate_limit_info") or {})
+                if limits:
+                    save_limits(limits)
+                    emit(type="limits", limits=current_limits())
             elif kind == "control_cancel_request":
                 pending.pop(ev.get("request_id"), None)
                 emit(type="permission_cancel", id=ev.get("request_id"))
@@ -634,7 +878,7 @@ def cmd_ask(args):
         chat["updated"] = now()
         save_chat(chat)
         emit(type="done", chat=chat["id"], text=final, usage=usage, cost=cost, tokens=token_stats(chat),
-             steps=steps)
+             steps=steps, math=render_math(final, args.math))
         return 0
 
     if stopped:
@@ -642,8 +886,8 @@ def cmd_ask(args):
             chat["messages"].append({"role": "assistant", "text": text + "\n\n*(stopped)*", "time": now(),
                                      "steps": steps})
         save_chat(chat)
-        emit(type="done", chat=chat["id"], text=text + ("\n\n*(stopped)*" if text else "*(stopped)*"),
-             stopped=True)
+        shown = text + ("\n\n*(stopped)*" if text else "*(stopped)*")
+        emit(type="done", chat=chat["id"], text=shown, stopped=True, math=render_math(shown, args.math))
         return 0
 
     errfile.seek(0)
@@ -713,9 +957,41 @@ def active_window():
     return app, title.strip()
 
 
+def focused_output():
+    """Name of the focused monitor (niri / Hyprland), or "" if unknown."""
+    try:
+        if shutil.which("niri"):
+            out = subprocess.run(["niri", "msg", "--json", "focused-output"],
+                                 capture_output=True, text=True, **SP, timeout=3)
+            return (json.loads(out.stdout or "null") or {}).get("name") or ""
+        if shutil.which("hyprctl"):
+            out = subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True, text=True, **SP, timeout=3)
+            return next((m.get("name", "") for m in json.loads(out.stdout or "[]") if m.get("focused")), "")
+    except (OSError, ValueError, subprocess.SubprocessError, AttributeError):
+        pass
+    return ""
+
+
+def needs_hiding():
+    """Do Argos's windows have to step aside for this screenshot?
+
+    Windows 10 2004+: no, the app leaves them out of the screenshot.
+    DMS: only when one of them is on the monitor being captured (the one
+    the user picked, else the focused one). If either is unknown: yes."""
+    if IS_WINDOWS:
+        return not os.environ.get("DUXAI_HIDDEN_FROM_CAPTURE")
+    own = os.environ.get("DUXAI_OWN_SCREENS")
+    if own is None:
+        return True
+    target = os.environ.get("DUXAI_MONITOR") or focused_output()
+    return not target or target in own.split(",")
+
+
 def hide_own_windows():
-    """Hide the chat (and bubble) so they don't cover the screenshot.
-    Returns something to pass to show_own_windows()."""
+    """Hide the chat (and bubble) so they don't cover the screenshot, if they
+    would. Returns something to pass to show_own_windows()."""
+    if not needs_hiding():
+        return None
     if IS_WINDOWS:
         import winutil
         pid = int(os.environ.get("DUXAI_APP_PID") or 0)
@@ -725,7 +1001,7 @@ def hide_own_windows():
     if shutil.which("dms"):
         subprocess.run(["dms", "ipc", "call", "widget", "openWith", "duxAi", "screenshot-hide"],
                        capture_output=True, timeout=5, **SP)
-        time.sleep(0.4)     # let the popout's closing animation finish
+        time.sleep(0.4)     # let them step aside (a short animation)
         return True
     return None
 
@@ -758,12 +1034,14 @@ def _take_screenshot(full=False):
     for old in sorted(folder.glob("*.png"))[:-9]:
         old.unlink(missing_ok=True)
     path = folder / time.strftime("screen-%Y%m%d-%H%M%S.png")
+    monitor = os.environ.get("DUXAI_MONITOR", "")   # picked by the user: always that whole monitor
     if IS_WINDOWS:
         import winutil   # Windows-only helpers next to this file
         hwnd = int(os.environ.get("DUXAI_TARGET_WINDOW") or 0) or None
-        return path if winutil.screenshot(path, hwnd, full) else None
+        return path if winutil.screenshot(path, hwnd, full, winutil.parse_point(monitor) if monitor else None) else None
     if shutil.which("dms"):
-        out = subprocess.run(["dms", "screenshot", "full" if full else "window", "--no-clipboard",
+        mode = ["output", "-o", monitor] if monitor else ["full" if full else "window"]
+        out = subprocess.run(["dms", "screenshot", *mode, "--no-clipboard",
                               "--no-notify", "--json", "-d", str(folder), "--filename", path.name],
                              capture_output=True, text=True, **SP)
         for line in out.stdout.splitlines():
@@ -774,7 +1052,7 @@ def _take_screenshot(full=False):
             if meta.get("path"):
                 path = Path(meta["path"])
     elif shutil.which("grim"):
-        subprocess.run(["grim", str(path)])
+        subprocess.run(["grim", *(["-o", monitor] if monitor else []), str(path)])
     return path if path.is_file() and path.stat().st_size > 0 else None
 
 
@@ -786,8 +1064,10 @@ def cmd_mcp(_args):
     """
     tool = {
         "name": "view_screen",
-        "description": "Take a screenshot of the user's active window (or the whole monitor with "
-                       "full=true) and look at it.",
+        "description": ("Take a screenshot of the monitor the user chose for you and look at it."
+                        if os.environ.get("DUXAI_MONITOR") else
+                        "Take a screenshot of the user's active window (or the whole monitor with "
+                        "full=true) and look at it."),
         "inputSchema": {"type": "object", "properties": {
             "full": {"type": "boolean", "description": "Whole monitor instead of the active window"}}},
     }
@@ -883,6 +1163,9 @@ def cmd_load(args):
     if chat is None:
         emit(type="error", message="Chat not found")
         return 1
+    for msg in chat.get("messages", []):
+        if msg.get("role") == "assistant":
+            msg["math"] = render_math(msg.get("text") or "", args.math)
     emit(type="chat", chat=chat, tokens=token_stats(chat))
     return 0
 
@@ -953,6 +1236,10 @@ def main(argv=None):
     ask.add_argument("--agent", action="store_true", help="let Claude use your computer (asks first)")
     ask.add_argument("--screen", action="store_true", help="let Claude look at your screen when needed")
     ask.add_argument("--target-window", default="", help="Windows: handle of the window to screenshot")
+    ask.add_argument("--own-screens", default=None, help="DMS: monitors with an Argos window on them "
+                                                          "(comma-separated), so screenshots of others don't hide it")
+    ask.add_argument("--monitor", default="", help="screen viewer: always look at this monitor "
+                                                     "(output name, or on Windows @x,y)")
     ask.add_argument("--perm", default="ask_changes", choices=["ask_all", "ask_changes", "trusted"])
     ask.add_argument("--trusted", default="", help="agent: comma-separated folders it may edit freely")
     ask.add_argument("--ask-dirs", default="", help="agent: folders where edits always ask")
@@ -960,12 +1247,15 @@ def main(argv=None):
     ask.add_argument("--web", action="store_true", help="allow web search tools")
     ask.add_argument("--max-image-side", type=int, default=1280)
     ask.add_argument("--extra", default="", help="extra system prompt instructions")
+    ask.add_argument("--math", default="", help="draw formulas: COLOR,FONT_PX,X_HEIGHT_PX,SCALE")
     ask.add_argument("prompt", nargs="?", default="")
     ask.set_defaults(func=cmd_ask)
 
     sub.add_parser("list").set_defaults(func=cmd_list)
+    sub.add_parser("limits", help="last known 5-hour / weekly usage").set_defaults(func=cmd_limits)
     load = sub.add_parser("load")
     load.add_argument("id")
+    load.add_argument("--math", default="", help="draw formulas: COLOR,FONT_PX,X_HEIGHT_PX,SCALE")
     load.set_defaults(func=cmd_load)
     title = sub.add_parser("title", help="generate a short title for a chat")
     title.add_argument("id")

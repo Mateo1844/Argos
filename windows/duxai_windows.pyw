@@ -120,6 +120,8 @@ class Bridge(QObject):
         self.last_hwnd = 0               # last window you used that isn't Argos
         self.last_window = {"app": "", "title": ""}
         self._hold = False
+        self._hidden_from_capture = False
+        self._capture_timer = None
         self._procs = {}
         self._icons = json.loads((HERE / "fonts" / "icons.json").read_text())
         font_id = QFontDatabase.addApplicationFont(str(HERE / "fonts" / "DuxIcons.ttf"))
@@ -200,12 +202,56 @@ class Bridge(QObject):
         screen = QGuiApplication.screenAt(QCursorPos()) or QGuiApplication.primaryScreen()
         return screen.availableGeometry()
 
+    @Slot(result=bool)
+    def mouseDown(self):
+        """Is the (main) mouse button held down? Used to see when you let go
+        after moving/resizing the chat (Windows does that without telling Qt)."""
+        if IS_WINDOWS:
+            return winutil.main_button_down()
+        return bool(QGuiApplication.mouseButtons() & Qt.LeftButton)
+
+    # --- left out of screenshots while Claude may look at the screen ---
+    @Slot(bool)
+    def setHiddenFromCapture(self, on):
+        """While Claude answers with the screen viewer on, Argos' windows are
+        left out of screenshots (they stay on screen as usual), so the
+        screenshot shows what's behind them: no hiding, no flicker. Only
+        during an answer, so your own screenshots and screen shares still show
+        Argos. Windows that appear meanwhile are caught by the timer."""
+        if not IS_WINDOWS or not os.environ.get("DUXAI_HIDDEN_FROM_CAPTURE"):
+            return
+        self._hidden_from_capture = on
+        self._apply_capture_exclusion()
+        if on:
+            if self._capture_timer is None:
+                self._capture_timer = QTimer(self)
+                self._capture_timer.timeout.connect(self._apply_capture_exclusion)
+            self._capture_timer.start(300)
+        elif self._capture_timer is not None:
+            self._capture_timer.stop()
+
+    def _apply_capture_exclusion(self):
+        for window in QGuiApplication.topLevelWindows():
+            if window.isVisible() or not self._hidden_from_capture:
+                try:
+                    winutil.hide_from_capture(int(window.winId()), self._hidden_from_capture)
+                except Exception as exc:  # noqa: BLE001 - the backend's screenshot still works
+                    log("hide_from_capture failed:", exc)
+
     @Slot(QObject)
     def forceForeground(self, window):
         if IS_WINDOWS:
             try:
                 winutil.set_foreground(int(window.winId()))
             except Exception:  # noqa: BLE001 - best effort only
+                pass
+
+    @Slot(QObject)
+    def noTransitions(self, window):
+        if IS_WINDOWS:
+            try:
+                winutil.disable_transitions(int(window.winId()))
+            except Exception:  # noqa: BLE001 - cosmetic
                 pass
 
     @Slot(str, str, bool)
@@ -326,6 +372,8 @@ class Bridge(QObject):
             for o in overlays:
                 o.close()
             done(path)
+            # The full-screen selection covered everything: put the bubble back on top.
+            QTimer.singleShot(150, lambda: getattr(self, "reassertOnTop", lambda: None)())
 
         for screen in QGuiApplication.screens():
             overlays.append(RegionOverlay(screen, finish))
@@ -549,6 +597,10 @@ def build():
         # Own identity for the taskbar (otherwise windows are grouped under "Python").
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Mateo1844.Argos")
+        # Screenshots for Claude leave Argos' windows out instead of hiding them
+        # (see Bridge.setHiddenFromCapture); the backend then doesn't hide them.
+        if winutil.can_hide_from_capture():
+            os.environ["DUXAI_HIDDEN_FROM_CAPTURE"] = "1"
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)    # it lives in the tray
     app.setApplicationName("Argos")
@@ -586,6 +638,22 @@ def build():
     tray = QSystemTrayIcon(icon, app)
     tray.setToolTip("Argos (Claude)")
     bridge.tray = tray
+
+    # Keep the bubble (and other "on top" windows) on top. Windows can lose
+    # that silently; re-applying it is cheap, so do it every 2 seconds.
+    if IS_WINDOWS:
+        def reassert_on_top():
+            wins = [w for w in QGuiApplication.topLevelWindows()
+                    if w.isVisible() and w.flags() & Qt.WindowStaysOnTopHint]
+            wins.sort(key=lambda w: w.width() * w.height(), reverse=True)   # smallest (the bubble) last = highest
+            try:
+                winutil.keep_on_top([int(w.winId()) for w in wins])
+            except Exception as exc:  # noqa: BLE001 - cosmetic
+                log("keep_on_top failed:", exc)
+        on_top_timer = QTimer(app)
+        on_top_timer.timeout.connect(reassert_on_top)
+        on_top_timer.start(2000)
+        bridge.reassertOnTop = reassert_on_top
 
     # The "Bar icon background" setting changes the tray icon (and app icon) live.
     last_style = [bridge.setting("pillColor", "claude")]

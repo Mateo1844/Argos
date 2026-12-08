@@ -38,6 +38,9 @@ user32.SetForegroundWindow.argtypes = [HWND]
 user32.MonitorFromWindow.argtypes = [HWND, wintypes.DWORD]
 user32.MonitorFromWindow.restype = wintypes.HMONITOR
 user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_void_p]
+user32.SetWindowDisplayAffinity.argtypes = [HWND, wintypes.DWORD]
+user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+user32.MonitorFromPoint.restype = wintypes.HMONITOR
 user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
 user32.GetAsyncKeyState.restype = ctypes.c_short
 gdi32.CreateCompatibleDC.argtypes = [HDC]
@@ -124,14 +127,60 @@ def hide_windows_of(pid):
         return True
 
     user32.EnumWindows(_WNDENUMPROC(callback), 0)
+    _was_on_top.clear()
     for hwnd in found:
+        if user32.GetWindowLongW(HWND(hwnd), -20) & 0x8:   # GWL_EXSTYLE has WS_EX_TOPMOST
+            _was_on_top.append(hwnd)
         user32.ShowWindow(hwnd, 0)    # SW_HIDE
     return found
+
+
+_was_on_top = []
+
+
+def _area(hwnd):
+    r = wintypes.RECT()
+    user32.GetWindowRect(HWND(hwnd), ctypes.byref(r))
+    return (r.right - r.left) * (r.bottom - r.top)
 
 
 def show_windows(hwnds):
     for hwnd in hwnds:
         user32.ShowWindow(hwnd, 8)    # SW_SHOWNA: show again without taking focus
+    # ...and back on top (the bubble, being smallest, ends up highest).
+    keep_on_top(sorted((h for h in hwnds if h in _was_on_top), key=_area, reverse=True))
+
+
+def keep_on_top(hwnds):
+    """Put these windows back at the top of the "always on top" group, in this
+    order (the last one ends up highest). Windows sometimes drops a window out
+    of that group (after a screenshot hid it, a fullscreen app, an Explorer
+    restart, ...), and then nothing would bring it back."""
+    HWND_TOPMOST = HWND(-1)
+    flags = 0x0001 | 0x0002 | 0x0010 | 0x0200   # NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER
+    for hwnd in hwnds:
+        if hwnd and user32.IsWindowVisible(hwnd):
+            user32.SetWindowPos(HWND(hwnd), HWND_TOPMOST, 0, 0, 0, 0, flags)
+
+
+def can_hide_from_capture():
+    """Windows 10 version 2004 (build 19041) and later can leave a window out of screenshots."""
+    import sys
+    return sys.getwindowsversion().build >= 19041
+
+
+def hide_from_capture(hwnd, on):
+    """Leave this window out of screenshots (it stays on screen as usual).
+    Only works on this process's own windows. Returns True on success."""
+    WDA_NONE, WDA_EXCLUDEFROMCAPTURE = 0x00, 0x11
+    return bool(user32.SetWindowDisplayAffinity(HWND(hwnd), WDA_EXCLUDEFROMCAPTURE if on else WDA_NONE))
+
+
+def disable_transitions(hwnd):
+    """No Windows fade/zoom animation when this window shows or hides
+    (Argos animates its own windows)."""
+    value = ctypes.c_int(1)
+    ctypes.WinDLL("dwmapi").DwmSetWindowAttribute(HWND(hwnd), 3, ctypes.byref(value), ctypes.sizeof(value))  # DWMWA_TRANSITIONS_FORCEDISABLED
 
 
 def set_foreground(hwnd):
@@ -251,18 +300,37 @@ def _print_window(hwnd):
     return img
 
 
-def _monitor_rect(hwnd):
+def _monitor_rect(hwnd=None, point=None):
+    """Rectangle of the monitor window `hwnd` is on, or the one containing `point` (x, y)."""
     info = _MONITORINFO(cbSize=ctypes.sizeof(_MONITORINFO))
-    monitor = user32.MonitorFromWindow(hwnd or None, 2)   # MONITOR_DEFAULTTONEAREST
+    if point is not None:
+        monitor = user32.MonitorFromPoint(wintypes.POINT(*point), 2)   # MONITOR_DEFAULTTONEAREST
+    else:
+        monitor = user32.MonitorFromWindow(hwnd or None, 2)
     user32.GetMonitorInfoW(monitor, ctypes.byref(info))
     r = info.rcMonitor
     return (r.left, r.top, r.right, r.bottom)
 
 
-def screenshot(path, hwnd=None, full=False):
+def parse_point(text):
+    """'@1920,0' -> (1920, 0): a point on the monitor the user picked. None if invalid."""
+    try:
+        x, y = text.lstrip("@").split(",")
+        return int(x), int(y)
+    except (AttributeError, ValueError):
+        return None
+
+
+def screenshot(path, hwnd=None, full=False, monitor_point=None):
     """Save a PNG of window `hwnd` (default: the foreground window) or, with
-    full=True, of the whole monitor it is on. Returns True on success."""
+    full=True, of the whole monitor it is on. With monitor_point (x, y): the
+    whole monitor at that point, always. Returns True on success."""
     from PIL import ImageGrab
+    if monitor_point is not None:
+        img = ImageGrab.grab(bbox=_monitor_rect(point=monitor_point), all_screens=True)
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        img.save(path)
+        return Path(path).is_file()
     hwnd = hwnd if hwnd and user32.IsWindow(hwnd) else foreground_window()
     img = None
     if not full and hwnd and not user32.IsIconic(hwnd):
@@ -281,6 +349,12 @@ def screenshot(path, hwnd=None, full=False):
 # ---------------------------------------------------------- selected text --
 
 VK = {"SHIFT": 0x10, "CTRL": 0x11, "ALT": 0x12, "LWIN": 0x5B, "RWIN": 0x5C}
+
+
+def main_button_down():
+    """Is the main mouse button held down? (The right one if buttons are swapped.)"""
+    vk = 0x02 if user32.GetSystemMetrics(23) else 0x01    # SM_SWAPBUTTON: VK_RBUTTON / VK_LBUTTON
+    return bool(user32.GetAsyncKeyState(vk) & 0x8000)
 
 
 def modifiers_down():

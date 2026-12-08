@@ -1,6 +1,7 @@
 """Backend tests. Run with:  python3 -m unittest discover tests"""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -93,6 +94,57 @@ class BackendTest(unittest.TestCase):
         self.run_backend("ask", "--web", "--", "news?")
         argv = self.calls()[0]["argv"]
         self.assertEqual(argv[argv.index("--tools") + 1], "WebSearch,WebFetch")
+
+    def test_usage_limits_are_reported_and_remembered(self):
+        events = self.run_backend("ask", "--", "hi")
+        limits = [e for e in events if e["type"] == "limits"][-1]["limits"]
+        self.assertEqual(limits["five_hour"]["pct"], 23.5)
+        self.assertEqual(limits["seven_day"]["pct"], 41.0)
+        saved = self.run_backend("limits")[-1]["limits"]
+        self.assertEqual(saved["five_hour"]["pct"], 23.5)
+
+    def test_math_is_found_but_not_money_or_code(self):
+        mod = self._module()
+        pieces = mod.split_math("Mass $m$, $$\\sum n$$, costs $5 and $10, `$code$`, \\(a^2\\).")
+        maths = [p[1:3] for p in pieces if p[0] == "math"]
+        self.assertEqual(maths, [("m", False), ("\\sum n", True), ("a^2", False)])
+
+    def test_math_is_drawn_for_the_chat(self):
+        mod = self._module()
+        try:
+            import ziamath  # noqa: F401
+        except ImportError:
+            self.skipTest("ziamath not installed")
+        pieces = mod.render_math("So $E=mc^2$.", "#ffffff,15,8,1.25")
+        self.assertEqual(pieces[0], {"t": "So "})
+        formula = pieces[1]
+        self.assertEqual(formula["m"], "E=mc^2")
+        self.assertTrue(formula["src"].endswith(".svg"))
+        # Whole px and whole screen pixels at 125% (Qt rounds images to whole px).
+        for side in (formula["w"], formula["h"]):
+            self.assertEqual(side % 4, 0)
+        self.assertEqual(mod.render_math("So $E=mc^2$.", "#ffffff,15,8,1.25"), pieces)   # cached
+        self.assertIsNone(mod.render_math("No math, just $5.", "#ffffff,15,8,1.25"))
+        # Fraction lines are whole screen pixels thick (crisp, not a grey smear).
+        frac = mod.render_math("$\\frac{a}{b}$", "#ffffff,15,8,1.25")[0]
+        svg = Path(frac["src"].removeprefix("file://")).read_text()
+        height = float(re.search(r'<rect [^>]*height="([\d.]+)"', svg).group(1)) * 1.25
+        self.assertAlmostEqual(height, round(height), places=2)
+
+    def _module(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("duxai_m", BACKEND)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.DATA_DIR = self.data          # never the real chat folder
+        return mod
+
+    def test_limits_parsing(self):
+        mod = self._module()
+        # older format: one window, utilization only near the limit, resetsAt in ms
+        self.assertEqual(mod.parse_limits({"rateLimitType": "five_hour", "utilization": 0.85, "resetsAt": 1790000000000}),
+                         {"five_hour": {"pct": 85.0, "resets_at": 1790000000}})
+        self.assertEqual(mod.parse_limits({"status": "allowed", "rateLimitType": "five_hour", "resetsAt": 1}), {})
 
     def test_login_error_is_friendly(self):
         env = dict(self.env, FAKE_CLAUDE_FAIL="1")
@@ -223,6 +275,54 @@ class BackendTest(unittest.TestCase):
         argv = self.calls()[0]["argv"]
         config = json.loads(argv[argv.index("--mcp-config") + 1])
         self.assertEqual(config["mcpServers"]["duxai"]["env"]["DUXAI_TARGET_WINDOW"], "4242")
+
+    def test_chosen_monitor_reaches_screen_tool(self):
+        self.run_backend("ask", "--screen", "--monitor=DP-2", "--", "what's this?")
+        self.run_backend("ask", "--screen", "--", "and now?")
+        chosen, active = self.calls()[0]["argv"], self.calls()[1]["argv"]
+        config = json.loads(chosen[chosen.index("--mcp-config") + 1])
+        self.assertEqual(config["mcpServers"]["duxai"]["env"]["DUXAI_MONITOR"], "DP-2")
+        self.assertIn("monitor the user picked", chosen[chosen.index("--system-prompt") + 1])
+        config = json.loads(active[active.index("--mcp-config") + 1])
+        self.assertNotIn("DUXAI_MONITOR", config["mcpServers"]["duxai"].get("env", {}))
+
+    def test_screen_tool_describes_chosen_monitor(self):
+        msgs = [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}]
+        out = subprocess.run([sys.executable, str(BACKEND), "mcp"], input=json.dumps(msgs[0]) + "\n",
+                             capture_output=True, text=True, env=dict(self.env, DUXAI_MONITOR="DP-2"),
+                             timeout=30).stdout
+        self.assertIn("monitor the user chose", json.loads(out)["result"]["tools"][0]["description"])
+
+    def test_own_screens_reach_screen_tool(self):
+        self.run_backend("ask", "--screen", "--own-screens=DP-1,HDMI-A-1", "--", "what's this?")
+        argv = self.calls()[0]["argv"]
+        config = json.loads(argv[argv.index("--mcp-config") + 1])
+        self.assertEqual(config["mcpServers"]["duxai"]["env"]["DUXAI_OWN_SCREENS"], "DP-1,HDMI-A-1")
+
+    def test_steps_aside_only_when_on_the_captured_monitor(self):
+        sys.path.insert(0, str(BACKEND.parent))
+        import duxai
+        saved = dict(os.environ)
+        try:
+            for key in ("DUXAI_OWN_SCREENS", "DUXAI_MONITOR", "DUXAI_HIDDEN_FROM_CAPTURE"):
+                os.environ.pop(key, None)
+            duxai.focused_output = lambda: "DP-1"
+            self.assertTrue(duxai.needs_hiding())                # unknown where Argos is: hide
+            os.environ["DUXAI_OWN_SCREENS"] = "DP-2"
+            self.assertFalse(duxai.needs_hiding())               # chat on DP-2, capturing DP-1
+            os.environ["DUXAI_OWN_SCREENS"] = "DP-1,DP-2"
+            self.assertTrue(duxai.needs_hiding())                # bubble on the captured monitor
+            os.environ["DUXAI_MONITOR"] = "HDMI-A-1"
+            self.assertFalse(duxai.needs_hiding())               # picked monitor has no Argos window
+            os.environ["DUXAI_OWN_SCREENS"] = ""
+            os.environ.pop("DUXAI_MONITOR")
+            self.assertFalse(duxai.needs_hiding())               # no Argos windows shown at all
+            duxai.focused_output = lambda: ""
+            os.environ["DUXAI_OWN_SCREENS"] = "DP-2"
+            self.assertTrue(duxai.needs_hiding())                # can't tell what's captured: hide
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
 
     def test_screen_tool_knows_app_pid(self):
         """Windows: the screenshot tool hides the Argos windows of this process id."""

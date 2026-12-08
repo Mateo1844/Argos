@@ -39,7 +39,9 @@ You don't need an API key.
 | 🫧 **Floating bubble** | A draggable button that stays on top of everything, even fullscreen video, on any monitor. Handy during lectures. |
 | 🛠️ **Agent mode** | Claude can read files and run commands for you, and asks before it changes anything. |
 | 🗂️ **History** | Continue or delete old chats, and see how much disk space they use. |
+| ∑ **Math** | Formulas (LaTeX) are drawn like real LaTeX, inline and as centred blocks. Click a formula to copy its LaTeX. |
 | 🪙 **Light on tokens** | A short system prompt, no tools unless needed, and shrunk screenshots. A token counter shows usage. |
+| 📊 **Session limit** | The % next to the token counter (e.g. `128 tok · 24%`) is how much of your 5-hour session limit you've used. It turns orange from 80% and red from 95%. |
 
 Both versions share the same chat window, backend and features. Only the way you open them differs.
 
@@ -58,8 +60,10 @@ claude                     # type /login, choose your Claude subscription, then 
 git clone https://github.com/Mateo1844/Argos.git ~/Argos
 cd ~/Argos && ./install.sh
 
-# 3. Needed for selected text; Pillow (optional) shrinks big screenshots
+# 3. Needed for selected text; Pillow (optional) shrinks big screenshots,
+#    ziamath draws math formulas (install.sh tries to install it for you)
 sudo dnf install wl-clipboard python3-pillow
+python3 -m pip install --user ziamath
 ```
 
 Then:
@@ -115,8 +119,16 @@ Works on Windows 10 (1809 or newer) and Windows 11.
 | **Open the chat** | Click the bar button | Click the tray icon (or set a shortcut in Settings) |
 | **Ask about a screen region** | `Mod+Shift+A`, right-click the bar button, or ⛶ in the chat | `Win+Shift+A`, or ⛶ in the chat |
 | **Ask about selected text** | `Mod+Shift+X`, or ❝ in the chat | `Win+Shift+X`, or ❝ in the chat |
-| **Floating bubble** | Click: chat · Right-click: screen region · Drag: move it, also to another monitor | same |
+| **Floating bubble** | Click: the chat opens in the bubble's place; close it with the orange ✕ in its header or Esc. It stays open while you work in other apps. · Right-click: screen region · Drag: move it, also to another monitor | Click: the chat opens in the bubble's place; click anywhere else to close it · Right-click and drag: same as Linux |
 | **Settings** | ⚙ in the chat, or DMS Settings → Plugins → Argos | ⚙ in the chat, or tray icon → Settings… |
+
+On Windows, click 📌 in the chat to **pin** it: it then stays open when you click elsewhere.
+
+**Move and resize the bubble chat:** drag its header to move it (also to another monitor, and
+also when pinned); the bubble moves along, so the chat opens there next time. Drag an edge or
+corner to resize it; the size is remembered (default 460 × 600). On Linux an outline shows where
+it goes and the chat jumps there when you let go. On Windows the tray chat can be resized too,
+at its top and left edges.
 
 In the chat, **Enter** sends, **Shift+Enter** adds a new line, and the stop button cancels an
 answer. Selecting another region for a follow-up question just works; the old one doesn't come back.
@@ -131,7 +143,12 @@ On Windows, "selected text" briefly presses Ctrl+C for you and then puts your cl
   - **File Explorer:** *Folder Options → View → Display the full path in the title bar*.
 - **Screen viewer** (on/off with ⚙): when you ask about something you didn't select, Claude can
   take a screenshot of your active window by itself. The chat shows "Looking at your screen…"
-  while it does. Argos's own windows are hidden first, so they never block the view.
+  while it does. Argos's own windows never block the view: on Windows (10 version 2004 or newer)
+  they're simply left out of the screenshot, so nothing flickers. On Linux they briefly shrink
+  away, but only when they're on the monitor being captured.
+  With more than one monitor, ⚙ also lets you choose which one it looks at: **Active** (the
+  monitor with your active window) or a fixed monitor (**1** is the leftmost). A fixed monitor
+  is always captured whole, so the chat can sit on monitor 2 while Claude watches monitor 1.
 
 ## Agent mode
 
@@ -174,6 +191,7 @@ Open them with ⚙ in the chat (quick switches) or in the full settings
 | Extra instructions | Added to every chat, for example "Answer in Dutch" |
 | Bar icon background | Claude orange, theme/Windows accent colour, or transparent (logo only). On Windows this styles the tray icon and the bubble. |
 | Window border | Thin outline around the chat window |
+| Show token and session usage | The small `128 tok · 24%` counter in the chat |
 | *Windows only:* Start with Windows, shortcuts | Autostart, and the global shortcuts (region, selected text, and an optional one to open the chat). Shortcut changes apply after restarting Argos. |
 
 **Your own logo:** save an SVG as `DuxAI/assets/logo.svg` and it's shown inside the round

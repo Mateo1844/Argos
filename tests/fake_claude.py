@@ -57,12 +57,25 @@ out({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {
 out({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "text"}}})
 has_image = any(b.get("type") == "image" for b in msg["message"]["content"])
 answer = ["Hello", " there", "!" if not has_image else " I see an image."]
+if os.environ.get("FAKE_CLAUDE_ANSWER"):          # tests: a custom answer (e.g. with math)
+    full = os.environ["FAKE_CLAUDE_ANSWER"]
+    step = int(os.environ.get("FAKE_CLAUDE_CHUNK", "0") or 0)       # stream it in small pieces
+    answer = [full[i:i + step] for i in range(0, len(full), step)] if step else [full]
 for part in answer:
     out({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": part}}})
     if os.environ.get("FAKE_CLAUDE_SLOW"):
         import time
         time.sleep(2)
+    elif os.environ.get("FAKE_CLAUDE_CHUNK_DELAY"):
+        import time
+        time.sleep(float(os.environ["FAKE_CLAUDE_CHUNK_DELAY"]))
 out({"type": "assistant", "message": {"content": [{"type": "text", "text": "".join(answer)}]}})
+# Like Claude Code 2.1.28x: subscription usage with every answer (utilization 0-1, resetsAt in seconds).
+import time as _t
+out({"type": "rate_limit_event", "rate_limit_info": {
+    "status": "allowed", "resetsAt": int(_t.time()) + 3600, "rateLimitType": "five_hour",
+    "unifiedWindows": {"five_hour": {"utilization": 0.235, "resetsAt": int(_t.time()) + 3600},
+                       "seven_day": {"utilization": 0.41, "resetsAt": int(_t.time()) + 86400}}}})
 out({"type": "result", "subtype": "success", "is_error": False, "result": "".join(answer),
      "session_id": session, "total_cost_usd": 0.0012,
      "usage": {"input_tokens": 120, "output_tokens": 8}})
