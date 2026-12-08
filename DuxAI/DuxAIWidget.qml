@@ -25,8 +25,8 @@ PluginComponent {
     popoutHeight: onWindows && floatingChat ? floatHeight : dockHeight
     property real dockWidth: Math.max(minChatWidth, pluginData.dockWidth ?? 460)
     property real dockHeight: Math.max(minPopoutHeight, pluginData.dockHeight ?? 600)
-    property real floatWidth: Math.max(minChatWidth, pluginData.floatWidth ?? pluginData.chatWidth ?? 460)
-    property real floatHeight: Math.max(minPopoutHeight, pluginData.floatHeight ?? pluginData.chatHeight ?? 600)
+    property real floatWidth: Math.max(minChatWidth, pluginData.floatWidth ?? 460)
+    property real floatHeight: Math.max(minPopoutHeight, pluginData.floatHeight ?? 600)
 
     // Small round icon button.
     component IconBtn: Rectangle {
