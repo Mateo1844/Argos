@@ -102,8 +102,8 @@ Works on Windows 10 (1809 or newer) and Windows 11.
 
    This installs what Argos needs (PySide6, Pillow, and Claude Code if it's missing), adds
    **Argos** to the Start menu, and starts it.
-4. Log in to Claude Code once: open a new PowerShell window, run `claude`, type `/login` and
-   choose your Claude subscription.
+4. Log in to Claude Code once: the installer opens a Claude Code window for it. Type `/login`,
+   choose your Claude subscription, then `/exit`.
 5. Right-click the tray icon → **Settings…** to turn on *Start with Windows*, the floating
    bubble, or to change the shortcuts.
 
@@ -216,6 +216,9 @@ conversation.
 - **Linux: QML errors** show up in the DMS log output.
 - **Windows: nothing happens after installing** → start Argos from the Start menu. Problems are
   written to `%USERPROFILE%\.dux-ai\windows-app.log`.
+- **Windows: "claude is not recognized as a command"** → its folder isn't in your PATH yet. Run
+  `windows\install.ps1` again (it adds it), then use a *new* PowerShell window. Or run it
+  directly: `& "$env:USERPROFILE\.local\bin\claude.exe"`.
 - **Windows: "shortcut already in use"** → another app uses it. Pick a different one in Settings.
 - **Answers fail with a login or authentication error** → run `claude` in a terminal and type `/login`.
 - **Old setups:** the repository used to be called *DUX-AI*. Old clones keep working, and the

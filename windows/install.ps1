@@ -48,14 +48,32 @@ if ($LASTEXITCODE -ne 0) {
 }
 Ok "Python packages installed"
 
-# 3. Claude Code
-$claude = Join-Path $env:USERPROFILE ".local\bin\claude.exe"
-if ((Test-Path $claude) -or (Get-Command claude -ErrorAction SilentlyContinue)) {
-    Ok "Claude Code found"
+# 3. Claude Code (the native installer puts it in C:\Users\<you>\.local\bin)
+$claudeDir = Join-Path $env:USERPROFILE ".local\bin"
+$claude = Join-Path $claudeDir "claude.exe"
+$found = Get-Command claude -ErrorAction SilentlyContinue
+if ($found -and -not (Test-Path $claude)) { $claude = $found.Source }   # e.g. installed with npm
+if (Test-Path $claude) {
+    Ok "Claude Code found: $claude"
 } else {
     Write-Host "  Installing Claude Code (no progress bar, takes a minute)..."
-    Invoke-RestMethod https://claude.ai/install.ps1 | Invoke-Expression
-    Ok "Claude Code installed"
+    try { Invoke-RestMethod https://claude.ai/install.ps1 | Invoke-Expression } catch { Warn "Claude Code installer: $_" }
+    if (-not (Test-Path $claude)) {
+        Warn "Claude Code didn't install. Install it yourself (see https://claude.com/claude-code), then run this again."
+        exit 1
+    }
+    Ok "Claude Code installed: $claude"
+}
+# Make  claude  work as a command: its folder in your PATH (for new windows,
+# and for this one right away). The Claude Code installer doesn't always do it.
+if ($claude -like "$claudeDir*") {
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if (-not $userPath) { $userPath = "" }
+    if (-not (($userPath -split ";") -contains $claudeDir)) {
+        [Environment]::SetEnvironmentVariable("Path", (($userPath.TrimEnd(";"), $claudeDir) -join ";").TrimStart(";"), "User")
+        Ok "Added $claudeDir to your PATH"
+    }
+    if (-not (($env:Path -split ";") -contains $claudeDir)) { $env:Path += ";$claudeDir" }
 }
 
 # 4. Start menu shortcut (search "Argos" in Start to launch it)
@@ -80,10 +98,16 @@ if ($LASTEXITCODE -ne 0) { Warn "PySide6 doesn't load: see the error above."; ex
 Start-Process -FilePath $pythonw -ArgumentList "`"$app`""
 Ok "Argos started: look for the eye icon next to the clock (maybe under the ^ arrow)"
 
+# 6. Log in to Claude Code once (opens in its own window, unless already logged in)
+if (-not (Test-Path (Join-Path $env:USERPROFILE ".claude\.credentials.json"))) {
+    Write-Host ""
+    Write-Host "Log in to Claude Code once: a Claude Code window opens now. Type  /login , choose your"
+    Write-Host "Claude subscription and finish in the browser, then type  /exit ."
+    Start-Process powershell -ArgumentList "-NoExit", "-Command", "& '$claude'"
+}
 Write-Host ""
 Write-Host "Next steps:"
-Write-Host "  1. Log in to Claude Code once: open a NEW PowerShell window, type  claude  and use /login"
-Write-Host "     (choose your Claude subscription), then /exit."
+Write-Host "  1. Not logged in yet? Open a new PowerShell window, type  claude  and use /login."
 Write-Host "  2. Tray icon -> right-click -> Settings: 'Start with Windows', floating bubble, shortcuts."
 Write-Host "  3. Shortcuts: Win+Shift+A = ask about a screen region, Win+Shift+X = ask about selected text."
 Write-Host "  Optional: Git for Windows (git-scm.com) lets agent mode use bash instead of PowerShell."
