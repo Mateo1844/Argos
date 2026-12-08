@@ -18,11 +18,15 @@ PluginComponent {
     id: root
 
     layerNamespacePlugin: "dux-ai"
-    // Chat size: 460 × 600 unless you resized the floating chat (then saved).
-    popoutWidth: chatWidth
-    popoutHeight: chatHeight
-    property real chatWidth: pluginData.chatWidth ?? 460
-    property real chatHeight: pluginData.chatHeight ?? 600
+    // Chat size: 460 × 600 unless you resized it. The floating (bubble) chat
+    // and the docked one (bar popout / tray chat) each keep their own size.
+    // Windows: one window shows both, so its size follows which one it is.
+    popoutWidth: onWindows && floatingChat ? floatWidth : dockWidth
+    popoutHeight: onWindows && floatingChat ? floatHeight : dockHeight
+    property real dockWidth: Math.max(minChatWidth, pluginData.dockWidth ?? 460)
+    property real dockHeight: Math.max(minPopoutHeight, pluginData.dockHeight ?? 600)
+    property real floatWidth: Math.max(minChatWidth, pluginData.floatWidth ?? pluginData.chatWidth ?? 460)
+    property real floatHeight: Math.max(minPopoutHeight, pluginData.floatHeight ?? pluginData.chatHeight ?? 600)
 
     // Small round icon button.
     component IconBtn: Rectangle {
@@ -471,8 +475,15 @@ PluginComponent {
     // in the stand-in PluginComponent), which then calls chatPlaced().
     // DMS: like the bubble, an outline follows the mouse and the chat jumps
     // there when you let go (a layer window can't follow the mouse exactly).
-    readonly property real minChatWidth: 360
-    readonly property real minChatHeight: 380
+    // Smallest chat window: the header buttons and the model/effort/Agent chips
+    // + send button still fit (the usage counter hides when there's no room).
+    // (Window sizes; minPopoutHeight is the same as a chat height, see setChatWindowSize.)
+    readonly property real minChatWidth: 400
+    readonly property real minChatHeight: 420
+    readonly property real minPopoutHeight: minChatHeight - 2 * PopoutMetrics.contentPadding + 40
+    // Is the chat on screen (or about to be) the floating one? Windows: opened
+    // from the bubble (popupAnchor is set just before it opens). DMS: the bubble chat.
+    readonly property bool floatingChat: onWindows ? (popupAnchor !== null && popupAnchor !== undefined) : bubbleChatOpen
     readonly property bool chatResizable: onWindows || bubbleChatOpen
     property var chatDrag: null       // DMS: { mode, edges, sx, sy, r } while dragging
     property var chatGhost: null      // DMS: { x, y, w, h } on the desktop: where the chat will go
@@ -483,14 +494,22 @@ PluginComponent {
         return chatResizable && (bubbleChatShown || (edges & (Qt.RightEdge | Qt.BottomEdge)) === 0);
     }
 
-    // The chat window got this size: remember it (the window adds padding
-    // around the content, which is 40 px shorter than popoutHeight).
-    function setChatWindowSize(w, h) {
+    // The chat window got this size: remember it, for the floating or the
+    // docked chat (the window adds padding around the content, which is 40 px
+    // shorter than the chat height).
+    function setChatWindowSize(w, h, floating) {
         const pad = PopoutMetrics.contentPadding;
-        chatWidth = Math.round(Math.max(minChatWidth, w));
-        chatHeight = Math.round(Math.max(minChatHeight, h) - 2 * pad + 40);
-        pluginService?.savePluginData("duxAi", "chatWidth", chatWidth);
-        pluginService?.savePluginData("duxAi", "chatHeight", chatHeight);
+        const cw = Math.round(Math.max(minChatWidth, w));
+        const ch = Math.round(Math.max(minChatHeight, h) - 2 * pad + 40);
+        if (floating) {
+            floatWidth = cw;
+            floatHeight = ch;
+        } else {
+            dockWidth = cw;
+            dockHeight = ch;
+        }
+        pluginService?.savePluginData("duxAi", floating ? "floatWidth" : "dockWidth", cw);
+        pluginService?.savePluginData("duxAi", floating ? "floatHeight" : "dockHeight", ch);
     }
 
     // The bubble chat was moved/resized to `r` (desktop): put the bubble in
@@ -509,7 +528,7 @@ PluginComponent {
     // Windows: the system finished moving/resizing the chat window. Returns
     // the bubble's new place (bubble chat) so the window can anchor to it.
     function chatPlaced(r, fromBubble) {
-        setChatWindowSize(r.w, r.h);
+        setChatWindowSize(r.w, r.h, fromBubble);
         return fromBubble ? moveBubbleToChat(r) : null;
     }
 
@@ -564,7 +583,7 @@ PluginComponent {
         if (!d || !g)
             return;
         if (d.mode === "resize")
-            setChatWindowSize(g.w, g.h);
+            setChatWindowSize(g.w, g.h, true);    // DMS: only the bubble chat resizes
         moveBubbleToChat(g);
     }
     readonly property int maxImageSide: parseInt(pluginData.maxImageSide || "1280")
@@ -1483,8 +1502,9 @@ PluginComponent {
         readonly property real pad: PopoutMetrics.contentPadding
         readonly property var area: root.screenRect(root.bubbleScreen)
         readonly property real s: root.bubbleSize
-        readonly property real cw: root.popoutWidth
-        readonly property real ch: Math.min((chatLoader.item ? chatLoader.item.implicitHeight : root.popoutHeight) + 2 * pad, area.h - 16)
+        // Its own size (the bar popout keeps the docked size).
+        readonly property real cw: root.floatWidth
+        readonly property real ch: Math.min(root.floatHeight - 40 + 2 * pad, area.h - 16)
         // The bubble, measured from this screen's top-left corner.
         readonly property real bx: area.w - bubble.margins.right - s
         readonly property real by: area.h - bubble.margins.bottom - s
@@ -1532,6 +1552,7 @@ PluginComponent {
                     x: bubbleChat.pad
                     y: bubbleChat.pad
                     width: parent.width - 2 * bubbleChat.pad
+                    height: parent.height - 2 * bubbleChat.pad
                     active: bubbleChat.visible
                     focus: true
                     sourceComponent: root.popoutContent
@@ -2727,16 +2748,19 @@ PluginComponent {
                         }
 
                         RowLayout {
+                            id: footerRow
                             width: parent.width
                             spacing: 4
 
                             ChipMenu {
+                                id: modelChip
                                 icon: "neurology"
                                 options: root.modelOptions
                                 current: root.model
                                 onPicked: value => root.setModel(value)
                             }
                             ChipMenu {
+                                id: effortChip
                                 icon: "psychology"
                                 options: root.effortOptions
                                 current: root.effort
@@ -2745,6 +2769,7 @@ PluginComponent {
 
                             // Agent mode toggle: Claude may use your computer (asks first)
                             Rectangle {
+                                id: agentChip
                                 Layout.preferredWidth: agentRow.implicitWidth + 16
                                 Layout.preferredHeight: 30
                                 radius: 15
@@ -2785,7 +2810,10 @@ PluginComponent {
                             // Discrete counter: tokens in this chat and % of the 5-hour limit used.
                             StyledText {
                                 readonly property bool hasTokens: root.tokens !== null && root.tokens.total > 0
-                                visible: root.showUsage && (hasTokens || root.fiveHour !== null)
+                                // Only when there's room next to the chips and the send button (narrow chat: hidden).
+                                readonly property real room: footerRow.width - modelChip.implicitWidth - effortChip.implicitWidth
+                                                             - agentChip.Layout.preferredWidth - 32 - 5 * footerRow.spacing
+                                visible: root.showUsage && (hasTokens || root.fiveHour !== null) && implicitWidth <= room
                                 textFormat: Text.StyledText
                                 // "12.3k tok · 23%" (% of the 5-hour session limit), orange from 80%, red from 95%.
                                 text: (hasTokens ? root.fmtTokens(root.tokens.total) + " tok" : "")

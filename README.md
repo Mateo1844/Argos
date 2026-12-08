@@ -126,9 +126,9 @@ On Windows, click 📌 in the chat to **pin** it: it then stays open when you cl
 
 **Move and resize the bubble chat:** drag its header to move it (also to another monitor, and
 also when pinned); the bubble moves along, so the chat opens there next time. Drag an edge or
-corner to resize it; the size is remembered (default 460 × 600). On Linux an outline shows where
-it goes and the chat jumps there when you let go. On Windows the tray chat can be resized too,
-at its top and left edges.
+corner to resize it (smallest 400 × 420). On Linux an outline shows where it goes and the chat
+jumps there when you let go. On Windows the tray chat can be resized too, at its top and left
+edges. The floating and the docked chat each remember their own size (default 460 × 600).
 
 In the chat, **Enter** sends, **Shift+Enter** adds a new line, and the stop button cancels an
 answer. Selecting another region for a follow-up question just works; the old one doesn't come back.
