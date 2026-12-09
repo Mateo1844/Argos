@@ -131,13 +131,25 @@ Item {
             if (bubbleAt && popupAnchor)
                 popupAnchor = { x: bubbleAt.x, y: bubbleAt.y, size: popupAnchor.size };
         }
+        applySize();         // the saved size (never below the minimum)
         placePopup();
     }
 
     // (Not called "openPopout": DuxAIWidget.qml has its own function with that name.)
+    // The chat's size, set each time it opens: the floating and the docked chat
+    // have their own size (popoutWidth/Height follow which one it is). Not a
+    // binding: resizing the window by hand would cut that.
+    function applySize() {
+        popup.width = base.popoutWidth;
+        // Never taller than the screen (minus the taskbar).
+        popup.height = Math.min((content.item ? content.item.implicitHeight : base.popoutHeight - 40) + 2 * popup.pad,
+                                popupArea.height - 16);
+    }
+
     function showPopup() {
         popupArea = popupAnchor ? dux.workAreaAt(popupAnchor.x + popupAnchor.size / 2, popupAnchor.y + popupAnchor.size / 2)
                                 : dux.workArea();
+        applySize();
         placePopup();
         // Invisible until the new first frame is drawn: Windows would otherwise
         // briefly show the window's last frame from the previous time (flicker).
@@ -185,9 +197,8 @@ Item {
         color: "transparent"
         minimumWidth: base.minChatWidth ?? 0
         minimumHeight: base.minChatHeight ?? 0
-        width: base.popoutWidth
-        // Never taller than the screen (minus the taskbar).
-        height: Math.min((content.item ? content.item.implicitHeight : base.popoutHeight) + 2 * pad, base.popupArea.height - 16)
+        width: 460            // set by applySize() when it opens
+        height: 600
         visible: false
         title: "Argos"
         // Placed again a moment after its size changes (the window system may
