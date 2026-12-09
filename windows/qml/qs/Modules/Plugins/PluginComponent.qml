@@ -162,6 +162,7 @@ Item {
             frame.scale = 1;
             frame.opacity = 1;
         }
+        dux.keepTaskbarDown(popup);    // over fullscreen video: the taskbar stays hidden
         popup.visible = true;
         popup.raise();
         popup.requestActivate();

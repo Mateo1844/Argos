@@ -249,6 +249,15 @@ class Bridge(QObject):
                 pass
 
     @Slot(QObject)
+    def keepTaskbarDown(self, window):
+        """Watching something fullscreen? Then the chat doesn't bring the taskbar up."""
+        if IS_WINDOWS:
+            try:
+                winutil.mark_fullscreen(int(window.winId()), winutil.is_fullscreen(self.last_hwnd))
+            except Exception as exc:  # noqa: BLE001 - cosmetic
+                log("keepTaskbarDown failed:", exc)
+
+    @Slot(QObject)
     def noTransitions(self, window):
         if IS_WINDOWS:
             try:

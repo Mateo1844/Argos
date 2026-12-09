@@ -193,7 +193,7 @@ PluginComponent {
         property bool checked: false
         signal toggled
 
-        implicitHeight: 52
+        implicitHeight: Math.max(52, swText.implicitHeight + 16)   // grows with a two-line hint
         radius: Theme.cornerRadius
         color: swMouse.containsMouse ? Theme.withAlpha(Theme.onSurface, 0.06) : "transparent"
 
@@ -206,6 +206,7 @@ PluginComponent {
             color: sw.checked ? root.accent : Theme.onSurfaceVariant
         }
         Column {
+            id: swText
             anchors.left: swIcon.right
             anchors.leftMargin: 10
             anchors.right: track.left
@@ -1918,7 +1919,7 @@ PluginComponent {
                 anchors.right: parent.right
                 y: 40
                 width: 280
-                height: quickCol.implicitHeight + 16
+                height: quickCol.implicitHeight + 20
                 radius: Theme.cornerRadius
                 color: Theme.surfaceContainerHigh
                 border.width: 1
@@ -1953,8 +1954,9 @@ PluginComponent {
                         visible: root.screenViewer && root.sortedScreens.length > 1
                         width: parent.width
                         leftPadding: 38                 // lines up with the labels above
-                        bottomPadding: 8
-                        spacing: 6
+                        topPadding: 2
+                        bottomPadding: 10
+                        spacing: 8
                         property int hovered: -1       // chip under the mouse (its hint is shown)
                         readonly property var choices: [""].concat(root.sortedScreens.map(s => s.name))
                         readonly property int chosen: root.viewScreen ? choices.indexOf(root.viewScreen.name) : 0
@@ -2002,17 +2004,18 @@ PluginComponent {
                             width: parent.width - parent.leftPadding - 8
                             text: monitorPick.hint(monitorPick.hovered >= 0 ? monitorPick.hovered : monitorPick.chosen)
                             wrapMode: Text.WordWrap
-                            font.pixelSize: Theme.fontSizeSmall
-                            color: Theme.onSurfaceVariant
+                            font.pixelSize: Theme.fontSizeSmall - 1    // smaller and dimmer than the row hints:
+                            font.italic: true                          // it explains the chips, not the switch
+                            color: Theme.withAlpha(Theme.onSurfaceVariant, 0.75)
                         }
                     }
                     SwitchRow {
                         width: parent.width
                         icon: "school"
                         label: "Lecture mode"
-                        hint: !root.lectureOn ? "Transcribes the lecture on this PC, so you can ask about the last minutes"
+                        hint: !root.lectureOn ? "Let me listen to your lecture"
                               : !root.lectureReady ? "Loading the speech model…"
-                              : "Listening to the " + (root.lectureSource === "mic" ? "microphone" : "system sound")
+                              : "Listening to your lecture"
                         checked: root.lectureOn
                         onToggled: root.setLecture(!root.lectureOn)
                     }
