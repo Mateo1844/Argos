@@ -2871,6 +2871,47 @@ PluginComponent {
                                          : Math.round(root.fiveHour.pct) + "%")
                                 font.pixelSize: Theme.fontSizeSmall
                                 color: Theme.withAlpha(Theme.onSurfaceVariant, 0.75)
+
+                                // Hover: a small label above it with the time until the 5-hour limit resets.
+                                HoverHandler {
+                                    id: usageHover
+                                }
+                                property real now: Date.now()
+                                Timer {      // keeps the countdown current while you hover
+                                    interval: 20000
+                                    repeat: true
+                                    triggeredOnStart: true
+                                    running: usageHover.hovered
+                                    onTriggered: parent.now = Date.now()
+                                }
+                                Rectangle {
+                                    visible: usageHover.hovered && root.fiveHour !== null
+                                    anchors.bottom: parent.top
+                                    anchors.bottomMargin: 8
+                                    anchors.right: parent.right
+                                    z: 10
+                                    width: resetText.implicitWidth + 16
+                                    height: resetText.implicitHeight + 10
+                                    radius: 8
+                                    color: Theme.surfaceContainerHigh
+                                    border.width: 1
+                                    border.color: Theme.withAlpha(Theme.onSurface, 0.08)
+                                    StyledText {
+                                        id: resetText
+                                        anchors.centerIn: parent
+                                        font.pixelSize: Theme.fontSizeSmall
+                                        color: Theme.onSurfaceVariant
+                                        text: {
+                                            if (!root.fiveHour)
+                                                return "";
+                                            const reset = new Date(root.fiveHour.resets_at * 1000);
+                                            const mins = Math.max(1, Math.ceil((reset - parent.parent.now) / 60000));
+                                            const left = mins >= 60 ? Math.floor(mins / 60) + " h " + (mins % 60) + " min" : mins + " min";
+                                            const clock = reset.getHours() + ":" + String(reset.getMinutes()).padStart(2, "0");
+                                            return "Resets in " + left + " (" + clock + ")";
+                                        }
+                                    }
+                                }
                             }
 
                             // Send / stop
