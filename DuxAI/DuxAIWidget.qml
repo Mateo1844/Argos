@@ -2100,6 +2100,42 @@ PluginComponent {
                             easing.type: Easing.OutCubic
                         }
 
+                        // Selecting text and dragging past the top (or bottom) of the chat scrolls
+                        // it, further past the edge = faster, and the selection keeps growing.
+                        // selBody: the message text being selected; selPos: mouse in scene coordinates.
+                        property var selBody: null
+                        property point selPos: Qt.point(0, 0)
+                        Timer {
+                            id: selScroll
+                            interval: 16
+                            repeat: true
+                            running: chatList.selBody !== null
+                            onTriggered: {
+                                const body = chatList.selBody;
+                                const y = chatList.mapFromItem(null, chatList.selPos.x, chatList.selPos.y).y;
+                                const edge = 12;                                    // small zone inside the edge counts too
+                                const bottom = chatList.height - win.listOverlap;   // the input box covers the rest
+                                let step = 0;
+                                if (y < edge)
+                                    step = -Math.min(40, 2 + (edge - y) / 3);
+                                else if (y > bottom - edge)
+                                    step = Math.min(40, 2 + (y - bottom + edge) / 3);
+                                if (step === 0)
+                                    return;
+                                const minY = chatList.originY - chatList.topMargin;
+                                const maxY = Math.max(minY, chatList.originY + chatList.contentHeight + chatList.bottomMargin - chatList.height);
+                                const newY = Math.max(minY, Math.min(maxY, chatList.contentY + step));
+                                if (newY === chatList.contentY)
+                                    return;
+                                chatList.contentY = newY;
+                                root.followEnd = newY >= maxY - 1;
+                                // Stretch the selection to the text now under the mouse.
+                                const p = body.mapFromItem(null, chatList.selPos.x, chatList.selPos.y);
+                                const py = Math.max(0, Math.min(body.height - 1, p.y));
+                                body.moveCursorSelection(body.positionAt(p.x, py), TextEdit.SelectCharacters);
+                            }
+                        }
+
                         // Touchpad scrolling with momentum. Wayland only sends the finger movement,
                         // so when the fingers lift we measure the speed and let the list coast.
                         WheelHandler {
@@ -2341,6 +2377,18 @@ PluginComponent {
                                         }
                                         HoverHandler {
                                             cursorShape: body.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor
+                                        }
+                                        // Only watches the mouse while you select (doesn't take the
+                                        // drag from the text), so the list can scroll at the edges.
+                                        PointHandler {
+                                            acceptedButtons: Qt.LeftButton
+                                            onActiveChanged: {
+                                                if (active)
+                                                    chatList.selBody = body;
+                                                else if (chatList.selBody === body)
+                                                    chatList.selBody = null;
+                                            }
+                                            onPointChanged: if (active) chatList.selPos = point.scenePosition
                                         }
                                     }
                                 }
