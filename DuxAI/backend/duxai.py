@@ -88,7 +88,8 @@ SCREEN_TOOL = "mcp__duxai__view_screen"
 
 # Lecture mode: put before the question, after the transcript.
 LECTURE_NOTE = ("Above is what was said in the last {minutes} min of the lecture I'm following (automatic "
-                "speech-to-text on my PC, so some words may be wrong: go by the meaning). {shot}")
+                "speech-to-text on my PC, so some words may be wrong: go by the meaning). {shot} "
+                "Answer in the language of the lecture.")
 LECTURE_SHOT = "The screenshot is my screen right now, probably the slides."
 LECTURE_DEFAULT = ("Explain what was just covered, like a good tutor: the main idea first, then the reasoning "
                    "step by step (with the formulas, if any). Point out what is easy to misunderstand.")
@@ -730,7 +731,7 @@ def cmd_ask(args):
     window = args.window.strip()[:300]
     prompt = args.prompt or ("What is this?" if image_path else "Explain this." if quote else "")
     if lecture_text:
-        note = LECTURE_NOTE.format(minutes=args.lecture, shot=LECTURE_SHOT if image_path else "").strip()
+        note = " ".join(LECTURE_NOTE.format(minutes=args.lecture, shot=LECTURE_SHOT if image_path else "").split())
         prompt = (f"<lecture_transcript minutes=\"{args.lecture}\">\n{lecture_text}\n</lecture_transcript>\n\n"
                   f"{note}\n\n{args.prompt or LECTURE_DEFAULT}")
     if quote:

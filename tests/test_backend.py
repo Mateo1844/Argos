@@ -370,6 +370,7 @@ class BackendTest(unittest.TestCase):
         text = content[1]["text"]
         self.assertTrue(text.startswith('<lecture_transcript minutes="2">\nSentence 1.\n</lecture_transcript>'))
         self.assertIn("probably the slides", text)
+        self.assertIn("Answer in the language of the lecture.", text)
         self.assertIn("Explain what was just covered", text)
         chat = json.loads((self.data / "chats" / f"{events[-1]['chat']}.json").read_text())
         self.assertEqual(chat["messages"][0]["lecture"], {"minutes": 2, "text": "Sentence 1."})
