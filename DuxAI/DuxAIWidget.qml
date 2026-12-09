@@ -277,6 +277,7 @@ PluginComponent {
             logoScale: root.pillTransparent ? 0.75 : 0.62
             logoPath: root.logoPath
             hasLogo: root.hasLogo
+            listening: root.lectureOn
             Behavior on size {
                 NumberAnimation { duration: 100 }
             }
@@ -319,6 +320,7 @@ PluginComponent {
         property string logoPath: ""
         property bool hasLogo: false
         property real logoScale: 0.62
+        property bool listening: false      // lecture mode on: small red dot
 
         width: size
         height: size
@@ -347,6 +349,17 @@ PluginComponent {
             size: circle.size * circle.logoScale
             filled: true
             color: "white"
+        }
+        Rectangle {
+            visible: circle.listening
+            width: Math.max(6, Math.round(circle.size * 0.28))
+            height: width
+            radius: width / 2
+            x: circle.size - width * 0.85
+            y: -width * 0.15
+            color: "#E5484D"
+            border.width: 1
+            border.color: Qt.rgba(0, 0, 0, 0.35)
         }
     }
 
@@ -465,6 +478,8 @@ PluginComponent {
             floatingBubble = value;
         else if (key === "viewMonitor")
             viewMonitor = value;
+        else if (key === "lectureMinutes")
+            lectureMinutes = parseInt(value);
         pluginService?.savePluginData("duxAi", key, value);
     }
 
@@ -600,6 +615,13 @@ PluginComponent {
     readonly property bool pillTransparent: pluginData.pillColor === "transparent"
     readonly property bool showBorder: pluginData.showBorder ?? true
     readonly property bool showUsage: pluginData.showUsage ?? true
+    // Lecture mode (see backend/lecture.py)
+    property int lectureMinutes: parseInt(pluginData.lectureMinutes || "2")   // also picked in the chat
+    readonly property string lectureSource: pluginData.lectureSource || "system"
+    readonly property string lectureModel: pluginData.lectureModel || "small"
+    readonly property string lectureLanguage: pluginData.lectureLanguage || "auto"
+    readonly property bool lectureScreenshot: pluginData.lectureScreenshot ?? true
+    readonly property var lectureMinuteOptions: [1, 2, 3, 5, 10].map(m => ({ value: String(m), label: "Last " + m + " min" }))
 
     readonly property var modelOptions: (pluginData.models || "sonnet,opus,haiku").split(",").map(s => s.trim()).filter(s => s.length > 0).map(s => ({
                 value: s,
@@ -624,6 +646,7 @@ PluginComponent {
     property string chatTitle: ""
     property string pendingImage: ""    // screenshot waiting to be sent
     property string pendingQuote: ""    // selected text waiting to be sent
+    property int pendingLecture: 0      // lecture mode: send the last N minutes along (0 = no)
     property bool busy: false
     property bool gotFinal: false
     property string status: ""
@@ -662,7 +685,7 @@ PluginComponent {
     signal scrollToEnd
 
     ListModel {
-        id: messages   // { role, text, image, quote, window, steps, isError, math, html }
+        id: messages   // { role, text, image, quote, lecture, lectureMinutes, window, steps, isError, math, html }
     }
 
     // ---- math: formulas drawn as images by the backend (see render_math) ----
@@ -843,7 +866,7 @@ PluginComponent {
         if (onWindows)
             dux.setHiddenFromCapture(busy && screenViewer);
     }
-    readonly property string trayState: busy ? "busy" : unreadAnswer ? "done" : ""
+    readonly property string trayState: busy ? "busy" : unreadAnswer ? "done" : lectureOn ? "listening" : ""
     onTrayStateChanged: {
         if (onWindows)
             dux.setTrayState(trayState);
@@ -969,6 +992,10 @@ PluginComponent {
             hideForScreenshot();
         else if (mode === "screenshot-restore")
             restoreAfterScreenshot();
+        else if (mode === "lecture")
+            askLecture();
+        else if (mode === "lecture-toggle")
+            setLecture(!lectureOn);
         else
             openPopout();
     }
@@ -1019,6 +1046,113 @@ PluginComponent {
         });
     }
 
+    // ------------------------------------------------------------- lecture --
+    // While lecture mode is on, the backend listens to the lecture (system
+    // sound or microphone) and keeps a transcript of the last minutes, made on
+    // this PC. A question can then take the last N minutes along, plus a
+    // screenshot of the screen (the slides).
+    readonly property bool lectureOn: listenProc.running
+    property bool lectureReady: false       // speech model loaded, transcribing
+    property bool lectureShooting: false    // taking the screenshot for a lecture question
+
+    function setLecture(on) {
+        if (on === listenProc.running)
+            return;
+        if (on) {
+            lectureReady = false;
+            listenProc.command = ["python3", backend, "listen", "--source=" + lectureSource,
+                                  "--model=" + lectureModel, "--language=" + lectureLanguage];
+        }
+        listenProc.running = on;
+    }
+
+    // Attach the last minutes of the lecture (and a screenshot) to the next
+    // question; send=true asks right away ("explain the last minutes").
+    // If lecture mode is off, this turns it on instead.
+    function attachLecture(send) {
+        if (!lectureOn) {
+            setLecture(true);
+            return;
+        }
+        if (busy || lectureShooting)
+            return;
+        if (!send && pendingLecture) {      // the lecture button again: take it off
+            pendingLecture = 0;
+            return;
+        }
+        fetchWindow();
+        pendingLecture = lectureMinutes;
+        view = "chat";
+        // From the shortcut, while the chat is closed: use the bubble's chat if there is one.
+        reopenInBubble = bubbleChatOpen || (floatingBubble && !interactionActive && !bubbleChatShown);
+        if (!lectureScreenshot) {
+            lectureAttached(send);
+            return;
+        }
+        lectureShooting = true;
+        if (onWindows)
+            dux.setHiddenFromCapture(true);          // leave Argos out of the screenshot
+        const cmd = ["python3", backend, "screen"];
+        if (viewScreen)
+            cmd.push("--monitor=" + monitorArg(viewScreen));
+        if (!onWindows)
+            cmd.push("--own-screens=" + ownScreenNames().join(","));
+        Proc.runCommand("duxAi.screen", cmd, out => {
+            root.lectureShooting = false;
+            if (root.onWindows)
+                dux.setHiddenFromCapture(root.busy && root.screenViewer);
+            const ev = root.lastJson(out);
+            if (ev?.type === "captured")
+                root.pendingImage = ev.path;
+            root.lectureAttached(send);
+        });
+    }
+
+    function lectureAttached(send) {
+        openPopout();
+        if (send)
+            root.send("");
+    }
+
+    function askLecture() {
+        attachLecture(true);
+    }
+
+    function handleListenEvent(line) {
+        let ev;
+        try {
+            ev = JSON.parse(line);
+        } catch (e) {
+            return;
+        }
+        if (ev.type === "ready") {
+            lectureReady = true;
+            ToastService.showInfo("Argos is listening to the lecture",
+                                  (lectureSource === "mic" ? "Microphone" : "System sound") + ", transcribed on this PC. Ask about the last "
+                                  + lectureMinutes + " min with the lecture button or shortcut.");
+        } else if (ev.type === "error") {
+            ToastService.showError("Argos: " + ev.message);
+        }
+    }
+
+    Process {
+        id: listenProc
+        stdinEnabled: true             // Windows: stopped with {"stop": true}
+        stdout: SplitParser {
+            onRead: line => root.handleListenEvent(line)
+        }
+        onRunningChanged: {
+            if (root.onWindows)
+                dux.setLectureListening(running);    // tray menu + icon
+        }
+        onExited: (code, exitStatus) => {
+            root.lectureReady = false;
+            root.pendingLecture = 0;
+            // Forget what was heard (also if it was killed before it could clean up).
+            Proc.runCommand("duxAi.lectureClear", ["python3", root.backend, "lecture-clear"], () => {});
+        }
+    }
+
     // ---------------------------------------------------------------- chat --
     function shortTitle(text) {
         text = text.replace(/\s+/g, " ").trim();
@@ -1037,14 +1171,16 @@ PluginComponent {
 
     function send(text) {
         text = text.trim();
-        if (busy || (!text && !pendingImage && !pendingQuote))
+        if (busy || (!text && !pendingImage && !pendingQuote && !pendingLecture))
             return false;
 
         const win = includeWindow ? windowText : "";   // sent along invisibly
-        messages.append({ role: "user", text: text, image: pendingImage, quote: pendingQuote, window: win, steps: "", isError: false, math: "", html: "" });
-        messages.append({ role: "assistant", text: "", image: "", quote: "", window: "", steps: "", isError: false, math: "", html: "" });
+        messages.append({ role: "user", text: text, image: pendingImage, quote: pendingQuote, lecture: "", lectureMinutes: pendingLecture,
+                          window: win, steps: "", isError: false, math: "", html: "" });
+        messages.append({ role: "assistant", text: "", image: "", quote: "", lecture: "", lectureMinutes: 0, window: "", steps: "",
+                          isError: false, math: "", html: "" });
         if (!chatId)
-            chatTitle = shortTitle(text || pendingQuote);
+            chatTitle = !text && pendingLecture ? "Lecture: last " + pendingLecture + " min" : shortTitle(text || pendingQuote);
 
         const cmd = ["python3", backend, "ask", "--model=" + model, "--effort=" + effort,
                      "--max-image-side=" + maxImageSide, "--math=" + mathStyle];
@@ -1054,6 +1190,8 @@ PluginComponent {
             cmd.push("--image=" + pendingImage);
         if (pendingQuote)
             cmd.push("--quote=" + pendingQuote);
+        if (pendingLecture)
+            cmd.push("--lecture=" + pendingLecture);
         if (allowWeb)
             cmd.push("--web");
         if (screenViewer)
@@ -1073,6 +1211,7 @@ PluginComponent {
 
         pendingImage = "";
         pendingQuote = "";
+        pendingLecture = 0;
         followEnd = true;   // a new message always jumps to the bottom
         busy = true;
         gotFinal = false;
@@ -1133,6 +1272,10 @@ PluginComponent {
         case "status":
             status = ev.text;
             break;
+        case "lecture":          // what was said: shown in the question
+            if (last >= 1)
+                messages.setProperty(last - 1, "lecture", ev.text);
+            break;
         case "step":
             if (last >= 0) {
                 const steps = messages.get(last).steps;
@@ -1171,6 +1314,8 @@ PluginComponent {
             break;
         case "error":
             gotFinal = true;
+            if (last >= 1 && messages.get(last - 1).lectureMinutes > 0 && messages.get(last - 1).lecture === "")
+                messages.setProperty(last - 1, "lecture", "(nothing transcribed)");
             setLastText(ev.message, true);
             scrollToEnd();
             break;
@@ -1240,7 +1385,8 @@ PluginComponent {
             messages.clear();
             for (const m of ev.chat.messages) {
                 const math = m.math ? JSON.stringify(m.math) : "";
-                messages.append({ role: m.role, text: m.text || "", image: m.image || "", quote: m.quote || "", window: m.window || "",
+                messages.append({ role: m.role, text: m.text || "", image: m.image || "", quote: m.quote || "",
+                                  lecture: m.lecture?.text || "", lectureMinutes: m.lecture?.minutes || 0, window: m.window || "",
                                   steps: (m.steps || []).join("\n"), isError: false, math: math,
                                   html: m.role === "user" ? "" : answerHtml(m.text || "", math) });
             }
@@ -1626,6 +1772,7 @@ PluginComponent {
                 logoScale: root.pillTransparent ? 0.9 : 0.62
                 logoPath: root.logoPath
                 hasLogo: root.hasLogo
+                listening: root.lectureOn
 
                 // Gentle pulse while Claude is answering.
                 SequentialAnimation on opacity {
@@ -1861,6 +2008,16 @@ PluginComponent {
                     }
                     SwitchRow {
                         width: parent.width
+                        icon: "school"
+                        label: "Lecture mode"
+                        hint: !root.lectureOn ? "Transcribes the lecture on this PC, so you can ask about the last minutes"
+                              : !root.lectureReady ? "Loading the speech model…"
+                              : "Listening to the " + (root.lectureSource === "mic" ? "microphone" : "system sound")
+                        checked: root.lectureOn
+                        onToggled: root.setLecture(!root.lectureOn)
+                    }
+                    SwitchRow {
+                        width: parent.width
                         icon: "chat_bubble"
                         label: "Floating bubble"
                         hint: "A small button that stays on top, also over fullscreen video"
@@ -1896,6 +2053,14 @@ PluginComponent {
                         font.weight: Font.Medium
                         color: Theme.onSurface
                         elide: Text.ElideRight
+                    }
+                    IconBtn {
+                        // Lecture mode is on: add the last minutes of the lecture to the question.
+                        visible: root.lectureOn
+                        icon: "school"
+                        active: root.pendingLecture > 0
+                        enabled: root.lectureReady && !root.busy
+                        onClicked: root.attachLecture(false)
                     }
                     IconBtn {
                         icon: "screenshot_region"
@@ -2187,6 +2352,8 @@ PluginComponent {
                             required property string text
                             required property string image
                             required property string quote
+                            required property string lecture
+                            required property int lectureMinutes
                             required property string window
                             required property string steps
                             required property bool isError
@@ -2200,7 +2367,7 @@ PluginComponent {
                             Rectangle {
                                 id: bubble
                                 anchors.right: msg.isUser ? parent.right : undefined
-                                width: msg.isUser ? Math.min(parent.width * 0.85, Math.max(body.implicitWidth, msg.quote !== "" ? 240 : (msg.image !== "" ? 130 : 0)) + 24) : parent.width
+                                width: msg.isUser ? Math.min(parent.width * 0.85, Math.max(body.implicitWidth, msg.quote !== "" || msg.lectureMinutes > 0 ? 240 : (msg.image !== "" ? 130 : 0)) + 24) : parent.width
                                 height: content.implicitHeight + (msg.isUser ? 16 : 4)
                                 radius: Theme.cornerRadius * 1.5
                                 color: msg.isUser ? Theme.withAlpha(root.accent, 0.16) : "transparent"
@@ -2277,6 +2444,64 @@ PluginComponent {
                                             font.italic: true
                                             font.pixelSize: root.fsSmall
                                             color: Theme.onSurfaceVariant
+                                        }
+                                    }
+
+                                    // Lecture mode: what was said (click to show all of it)
+                                    Rectangle {
+                                        id: lectureBox
+                                        property bool expanded: false
+                                        visible: msg.lectureMinutes > 0
+                                        width: content.width
+                                        height: visible ? lectureCol.implicitHeight + 12 : 0
+                                        radius: Theme.cornerRadius
+                                        color: Theme.withAlpha(Theme.onSurface, lectureMouse.containsMouse ? 0.09 : 0.06)
+                                        Rectangle {
+                                            width: 3
+                                            height: parent.height - 12
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            x: 6
+                                            radius: 2
+                                            color: root.accent
+                                        }
+                                        Column {
+                                            id: lectureCol
+                                            x: 16
+                                            y: 6
+                                            width: parent.width - 24
+                                            spacing: 2
+                                            Row {
+                                                spacing: 6
+                                                DIcon {
+                                                    name: "school"
+                                                    size: 14
+                                                    color: root.accent
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                }
+                                                StyledText {
+                                                    text: "Last " + msg.lectureMinutes + " min of the lecture"
+                                                    font.pixelSize: root.fsSmall
+                                                    font.weight: Font.Medium
+                                                    color: Theme.onSurfaceVariant
+                                                }
+                                            }
+                                            StyledText {
+                                                width: parent.width
+                                                text: msg.lecture !== "" ? msg.lecture : "Transcribing…"
+                                                maximumLineCount: lectureBox.expanded ? 1000 : 3
+                                                elide: Text.ElideRight
+                                                wrapMode: Text.Wrap
+                                                font.italic: true
+                                                font.pixelSize: root.fsSmall
+                                                color: Theme.onSurfaceVariant
+                                            }
+                                        }
+                                        MouseArea {
+                                            id: lectureMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: lectureBox.expanded = !lectureBox.expanded
                                         }
                                     }
 
@@ -2714,6 +2939,55 @@ PluginComponent {
                     }
                 }
 
+                // ---- attached lecture: the last N minutes (pick how many) ----
+                Rectangle {
+                    visible: root.view === "chat" && root.pendingLecture > 0
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 40
+                    radius: Theme.cornerRadius
+                    color: Theme.withAlpha(Theme.onSurface, 0.05)
+                    z: 10                           // its minutes menu opens over the chat above
+
+                    DIcon {
+                        id: lectureIcon
+                        x: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "school"
+                        size: 20
+                        color: root.accent
+                    }
+                    ChipMenu {
+                        id: lectureChip
+                        anchors.left: lectureIcon.right
+                        anchors.leftMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        options: root.lectureMinuteOptions
+                        current: String(root.pendingLecture)
+                        onPicked: value => {
+                            root.pendingLecture = parseInt(value);
+                            root.setQuick("lectureMinutes", value);   // also next time
+                        }
+                    }
+                    StyledText {
+                        anchors.left: lectureChip.right
+                        anchors.leftMargin: 8
+                        anchors.right: lectureClose.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "of the lecture"
+                        elide: Text.ElideRight
+                        font.pixelSize: root.fsSmall
+                        color: Theme.onSurfaceVariant
+                    }
+                    IconBtn {
+                        id: lectureClose
+                        anchors.right: parent.right
+                        anchors.rightMargin: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        icon: "close"
+                        onClicked: root.pendingLecture = 0
+                    }
+                }
+
                 // ---- input box ----
                 Rectangle {
                     id: inputBox
@@ -2749,7 +3023,7 @@ PluginComponent {
 
                             TextArea {
                                 id: input
-                                placeholderText: root.pendingImage || root.pendingQuote ? "Ask about your selection…" : (root.agentMode ? "Ask Claude to do something on your PC…" : "Ask Claude…")
+                                placeholderText: root.pendingLecture ? "Ask about the lecture, or just send…" : root.pendingImage || root.pendingQuote ? "Ask about your selection…" : (root.agentMode ? "Ask Claude to do something on your PC…" : "Ask Claude…")
                                 placeholderTextColor: Theme.onSurfaceVariant
                                 color: Theme.onSurface
                                                                 cursorDelegate: Rectangle {

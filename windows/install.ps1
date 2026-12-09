@@ -5,6 +5,10 @@
 #
 # It installs the Python packages, Claude Code (if missing), adds Argos to
 # the Start menu and starts it. Nothing here needs administrator rights.
+#
+# Add  -Lecture  to also install lecture mode (speech-to-text, about 300 MB):
+#     powershell -ExecutionPolicy Bypass -File windows\install.ps1 -Lecture
+param([switch]$Lecture)
 
 $ErrorActionPreference = "Stop"
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -47,6 +51,11 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 Ok "Python packages installed"
+if ($Lecture) {
+    Write-Host "  Installing lecture mode: faster-whisper + soundcard (about 300 MB)..."
+    & $python -m pip install --upgrade --quiet -r (Join-Path $here "requirements-lecture.txt")
+    if ($LASTEXITCODE -ne 0) { Warn "Installing lecture mode failed (see the error above)." } else { Ok "Lecture mode installed" }
+}
 
 # 3. Claude Code (the native installer puts it in C:\Users\<you>\.local\bin)
 $claudeDir = Join-Path $env:USERPROFILE ".local\bin"
@@ -109,5 +118,7 @@ Write-Host ""
 Write-Host "Next steps:"
 Write-Host "  1. Not logged in yet? Open a new PowerShell window, type  claude  and use /login."
 Write-Host "  2. Tray icon -> right-click -> Settings: 'Start with Windows', floating bubble, shortcuts."
-Write-Host "  3. Shortcuts: Win+Shift+A = ask about a screen region, Win+Shift+X = ask about selected text."
+Write-Host "  3. Shortcuts: Win+Shift+A = ask about a screen region, Win+Shift+X = ask about selected text,"
+Write-Host "     Win+Shift+Z = explain the last minutes of a lecture (lecture mode)."
+if (-not $Lecture) { Write-Host "  Optional: run this again with  -Lecture  to install lecture mode (about 300 MB)." }
 Write-Host "  Optional: Git for Windows (git-scm.com) lets agent mode use bash instead of PowerShell."

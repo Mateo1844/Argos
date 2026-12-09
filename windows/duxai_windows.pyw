@@ -86,7 +86,8 @@ if IS_WINDOWS:
 SETTINGS_FILE = duxai.DATA_DIR / "settings.json"
 LOG_FILE = duxai.DATA_DIR / "windows-app.log"
 ACCENT = "#D97757"
-DEFAULT_HOTKEYS = {"hotkeyCapture": "Win+Shift+A", "hotkeyText": "Win+Shift+X", "hotkeyChat": ""}
+DEFAULT_HOTKEYS = {"hotkeyCapture": "Win+Shift+A", "hotkeyText": "Win+Shift+X", "hotkeyChat": "",
+                   "hotkeyLecture": "Win+Shift+Z"}
 
 
 def log(*parts):
@@ -106,7 +107,8 @@ class Bridge(QObject):
     notifications, icons, the active window."""
 
     settingsChanged = Signal()
-    action = Signal(str, arguments=["name"])   # "toggle", "chat", "capture", "text" -> chat window
+    action = Signal(str, arguments=["name"])   # "toggle", "chat", "capture", "text", "lecture"... -> chat window
+    lectureListeningChanged = Signal(bool)     # lecture mode on/off (tray menu)
     startWithWindowsChanged = Signal()
     holdPopupChanged = Signal()
     trayStateChanged = Signal(str)   # "busy", "done" or "" (see tray in build())
@@ -312,6 +314,10 @@ class Bridge(QObject):
     def setTrayState(self, state):
         self.trayStateChanged.emit(state)
 
+    @Slot(bool)
+    def setLectureListening(self, on):
+        self.lectureListeningChanged.emit(on)
+
     # --- commands from the chat window (DMS's Proc.runCommand) ---
     @Slot(str, "QVariantList", "QJSValue")
     def runCommand(self, cid, command, callback):
@@ -335,6 +341,8 @@ class Bridge(QObject):
         if op == "window":
             reply(json.dumps({"type": "window", **self.last_window}))
             return
+        if op == "screen" and self.last_hwnd:
+            cmd.append(f"--target-window={self.last_hwnd}")   # the monitor of the window you were watching
 
         from PySide6.QtCore import QProcess
         proc = QProcess(self)
@@ -661,12 +669,12 @@ def build():
     # Status dot on the tray icon: blinking amber while Claude works, green when
     # an answer came in while the chat was closed (until you open it).
     tray_state = {"state": "", "blink": False}
-    busy_colour, done_colour = QColor("#F2B84B"), QColor("#5FC36B")
+    busy_colour, done_colour, listening_colour = QColor("#F2B84B"), QColor("#5FC36B"), QColor("#E5484D")
     tray_icons = {}
 
     def tray_icon_for(key):
         if key not in tray_icons:
-            badge = {"busy": busy_colour, "done": done_colour}.get(key)
+            badge = {"busy": busy_colour, "done": done_colour, "listening": listening_colour}.get(key)
             tray_icons[key] = app_icon(bridge, badge)
         return tray_icons[key]
 
@@ -675,7 +683,8 @@ def build():
         key = "" if state == "busy" and tray_state["blink"] else state
         tray.setIcon(tray_icon_for(key))
         tray.setToolTip({"busy": "Argos: Claude is working…",
-                         "done": "Argos: answer ready"}.get(state, "Argos (Claude)"))
+                         "done": "Argos: answer ready",
+                         "listening": "Argos: listening to the lecture"}.get(state, "Argos (Claude)"))
     blink_timer = QTimer(app)
     blink_timer.setInterval(600)
 
@@ -706,6 +715,19 @@ def build():
     menu.addAction("Open chat", lambda: bridge.action.emit("chat"))
     menu.addAction("Ask about a screen region", lambda: bridge.action.emit("capture"))
     menu.addAction("Ask about selected text", lambda: bridge.action.emit("text"))
+    menu.addSeparator()
+    # Lecture mode: on/off, and "explain the last minutes" while it's on.
+    lecture_action = QAction("Lecture mode", menu, checkable=True)
+    lecture_action.triggered.connect(lambda _on: bridge.action.emit("lecture-toggle"))
+    explain_action = QAction("Explain the last minutes", menu, enabled=False)
+    explain_action.triggered.connect(lambda: bridge.action.emit("lecture"))
+
+    def lecture_changed(on):
+        lecture_action.setChecked(on)
+        explain_action.setEnabled(on)
+    bridge.lectureListeningChanged.connect(lecture_changed)
+    menu.addAction(lecture_action)
+    menu.addAction(explain_action)
     menu.addSeparator()
     bubble_action = QAction("Floating bubble", menu, checkable=True)
     bubble_action.setChecked(bool(bridge.setting("floatingBubble", False)))
@@ -770,7 +792,7 @@ def build():
     # Global shortcuts (in a background thread; presses come back as signals).
     if IS_WINDOWS:
         hotkeys = {name: bridge.setting(name, default) for name, default in DEFAULT_HOTKEYS.items()}
-        names = {"hotkeyCapture": "capture", "hotkeyText": "text", "hotkeyChat": "chat"}
+        names = {"hotkeyCapture": "capture", "hotkeyText": "text", "hotkeyChat": "chat", "hotkeyLecture": "lecture"}
         errors = []
 
         def on_error(name, text):

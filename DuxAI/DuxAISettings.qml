@@ -165,6 +165,72 @@ PluginSettings {
     }
 
     SettingsSection {
+        title: "Lecture mode"
+        icon: "school"
+        subtitle: "Argos listens to the lecture and turns it into text on this PC: no audio is saved or uploaded, only the text of the last 15 min, forgotten when you turn it off. "
+                  + (root.onWindows ? "Turn it on in the gear or tray menu; then Win+Shift+Z (or the lecture button in the chat) asks about the last minutes. One-time install: windows\\install.ps1 -Lecture"
+                                    : "Turn it on in the gear menu; then the shortcut below (or the lecture button in the chat) asks about the last minutes. One-time install: ./install.sh --lecture")
+
+        SelectionSetting {
+            settingKey: "lectureMinutes"
+            label: "How far back"
+            description: "How many minutes of the lecture go with a question. Also changeable in the chat, per question. 2 minutes is about 400 tokens."
+            options: [
+                { label: "1 minute", value: "1" },
+                { label: "2 minutes", value: "2" },
+                { label: "3 minutes", value: "3" },
+                { label: "5 minutes", value: "5" },
+                { label: "10 minutes", value: "10" }
+            ]
+            defaultValue: "2"
+        }
+
+        SelectionSetting {
+            settingKey: "lectureSource"
+            label: "Listen to"
+            description: "System sound: a lecture playing on this PC (recording, livestream, Teams). Microphone: a lecture in the room. Applies the next time you turn lecture mode on."
+            options: [
+                { label: "System sound", value: "system" },
+                { label: "Microphone", value: "mic" }
+            ]
+            defaultValue: "system"
+        }
+
+        ToggleSetting {
+            settingKey: "lectureScreenshot"
+            label: "Add a screenshot"
+            description: "Sends a screenshot of your screen (the slides) with the question: the monitor picked for the screen viewer, else the one you're on."
+            defaultValue: true
+        }
+
+        SelectionSetting {
+            settingKey: "lectureModel"
+            label: "Speech recognition model"
+            description: "Bigger = fewer wrong words but more CPU. Downloaded once, the first time you use it."
+            options: [
+                { label: "Base (fast, 150 MB)", value: "base" },
+                { label: "Small (recommended, 500 MB)", value: "small" },
+                { label: "Medium (best, slow without GPU, 1.5 GB)", value: "medium" }
+            ]
+            defaultValue: "small"
+        }
+
+        SelectionSetting {
+            settingKey: "lectureLanguage"
+            label: "Lecture language"
+            description: "Fixing the language avoids mistakes when it's mixed with English terms."
+            options: [
+                { label: "Detect automatically", value: "auto" },
+                { label: "Dutch", value: "nl" },
+                { label: "English", value: "en" },
+                { label: "French", value: "fr" },
+                { label: "German", value: "de" }
+            ]
+            defaultValue: "auto"
+        }
+    }
+
+    SettingsSection {
         title: "Appearance"
         icon: "auto_awesome"
 
@@ -211,7 +277,7 @@ PluginSettings {
         StyledText {
             width: parent.width
             wrapMode: Text.WrapAnywhere
-            text: "Mod+Shift+A { spawn \"dms\" \"ipc\" \"call\" \"widget\" \"openWith\" \"duxAi\" \"capture\"; }\nMod+Shift+X { spawn \"dms\" \"ipc\" \"call\" \"widget\" \"openWith\" \"duxAi\" \"text\"; }"
+            text: "Mod+Shift+A { spawn \"dms\" \"ipc\" \"call\" \"widget\" \"openWith\" \"duxAi\" \"capture\"; }\nMod+Shift+X { spawn \"dms\" \"ipc\" \"call\" \"widget\" \"openWith\" \"duxAi\" \"text\"; }\nMod+Shift+Z { spawn \"dms\" \"ipc\" \"call\" \"widget\" \"openWith\" \"duxAi\" \"lecture\"; }"
             font.family: "monospace"
             font.pixelSize: Theme.fontSizeSmall
             color: Theme.onSurface

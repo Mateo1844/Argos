@@ -68,7 +68,8 @@ Window {
                         model: [
                             { key: "hotkeyCapture", label: "Ask about a screen region", def: "Win+Shift+A" },
                             { key: "hotkeyText", label: "Ask about selected text", def: "Win+Shift+X" },
-                            { key: "hotkeyChat", label: "Open the chat", def: "" }
+                            { key: "hotkeyChat", label: "Open the chat", def: "" },
+                            { key: "hotkeyLecture", label: "Lecture: explain last minutes", def: "Win+Shift+Z" }
                         ]
                         Row {
                             required property var modelData

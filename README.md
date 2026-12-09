@@ -36,6 +36,7 @@ You don't need an API key.
 | ❝ **Ask about selected text** | Highlight text in any app, press a shortcut, and it's quoted in the chat. |
 | 👀 **Screen viewer** | Ask "what does this mean?" without selecting anything: Claude looks at your active window by itself. |
 | 🧭 **Knows where you are** | Argos tells Claude which app and window you're in, so "this folder" or "this file" just works. |
+| 🎓 **Lecture mode** | Argos listens to a lecture and turns it into text on your PC. One shortcut asks Claude to explain the last few minutes, with a screenshot of the slides. |
 | 🫧 **Floating bubble** | A draggable button that stays on top of everything, even fullscreen video, on any monitor. Handy during lectures. |
 | 🛠️ **Agent mode** | Claude can read files and run commands for you, and asks before it changes anything. |
 | 🗂️ **History** | Continue or delete old chats, and see how much disk space they use. |
@@ -75,6 +76,7 @@ Then:
    ```kdl
    Mod+Shift+A hotkey-overlay-title="Ask Claude about screen" { spawn "dms" "ipc" "call" "widget" "openWith" "duxAi" "capture"; }
    Mod+Shift+X hotkey-overlay-title="Ask Claude about selected text" { spawn "dms" "ipc" "call" "widget" "openWith" "duxAi" "text"; }
+   Mod+Shift+Z hotkey-overlay-title="Explain the last minutes of the lecture" { spawn "dms" "ipc" "call" "widget" "openWith" "duxAi" "lecture"; }
    ```
 
    To just open or close the chat, use `spawn "dms" "ipc" "call" "widget" "toggle" "duxAi"`.
@@ -119,6 +121,7 @@ Works on Windows 10 (1809 or newer) and Windows 11.
 | **Open the chat** | Click the bar button | Click the tray icon (or set a shortcut in Settings) |
 | **Ask about a screen region** | `Mod+Shift+A`, right-click the bar button, or ⛶ in the chat | `Win+Shift+A`, or ⛶ in the chat |
 | **Ask about selected text** | `Mod+Shift+X`, or ❝ in the chat | `Win+Shift+X`, or ❝ in the chat |
+| **Explain the last minutes of a lecture** | `Mod+Shift+Z`, or 🎓 in the chat (lecture mode on) | `Win+Shift+Z`, or 🎓 in the chat (lecture mode on) |
 | **Floating bubble** | Click: the chat opens in the bubble's place; close it with the orange ✕ in its header or Esc. It stays open while you work in other apps. · Right-click: screen region · Drag: move it, also to another monitor | Click: the chat opens in the bubble's place; click anywhere else to close it · Right-click and drag: same as Linux |
 | **Settings** | ⚙ in the chat, or DMS Settings → Plugins → Argos | ⚙ in the chat, or tray icon → Settings… |
 
@@ -149,6 +152,30 @@ On Windows, "selected text" briefly presses Ctrl+C for you and then puts your cl
   With more than one monitor, ⚙ also lets you choose which one it looks at: **Active** (the
   monitor with your active window) or a fixed monitor (**1** is the leftmost). A fixed monitor
   is always captured whole, so the chat can sit on monitor 2 while Claude watches monitor 1.
+
+### Lecture mode
+
+Watching a recorded lecture, a livestream or a Teams class, and lost the thread? Lecture mode
+lets you ask "what did they just explain?".
+
+1. **Install it once** (about 300 MB): `./install.sh --lecture` on Linux (also needs
+   `sudo dnf install pulseaudio-utils`), or `windows\install.ps1 -Lecture` on Windows.
+2. **Turn it on** with ⚙ → *Lecture mode* in the chat (or the tray menu on Windows). The first
+   time, the speech model is downloaded (about 500 MB for *Small*). A red dot on the bar button,
+   bubble or tray icon shows that Argos is listening.
+3. **Ask:** the shortcut (`Mod+Shift+Z` / `Win+Shift+Z`) asks Claude right away to explain the
+   last 2 minutes. Or click 🎓 in the chat to add them to your own question; there you can also
+   pick how far back (1–10 min).
+
+Each question takes along the text of those minutes and a screenshot of your screen (the
+slides). Choose in Settings → *Lecture mode* whether it listens to the **system sound** (a lecture
+playing on your PC) or the **microphone** (a lecture in the room), how far back to go, the
+lecture's language and the speech model.
+
+**Privacy:** the sound is turned into text on your own PC with
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper); no audio is saved or sent anywhere.
+Only the text of the last 15 minutes is kept while lecture mode is on, and it's deleted when you
+turn it off. Claude only sees the minutes you ask about.
 
 ## Agent mode
 
@@ -185,6 +212,7 @@ Open them with ⚙ in the chat (quick switches) or in the full settings
 | Screen viewer | Claude may look at your active window when needed |
 | Include active window | Sends the app and window title with each question |
 | Floating bubble | Shows the draggable bubble |
+| Lecture mode | On/off (⚙), how far back, system sound or microphone, screenshot on/off, speech model and language. See [Lecture mode](#lecture-mode) |
 | Agent mode by default | New chats start in agent mode |
 | Permission level and folder rules | See [Agent mode](#agent-mode) |
 | Screenshot size limit | Larger screenshots are shrunk (fewer tokens) |
@@ -192,7 +220,7 @@ Open them with ⚙ in the chat (quick switches) or in the full settings
 | Bar icon background | Claude orange, theme/Windows accent colour, or transparent (logo only). On Windows this styles the tray icon and the bubble. |
 | Window border | Thin outline around the chat window |
 | Show token and session usage | The small `128 tok · 24%` counter in the chat |
-| *Windows only:* Start with Windows, shortcuts | Autostart, and the global shortcuts (region, selected text, and an optional one to open the chat). Shortcut changes apply after restarting Argos. |
+| *Windows only:* Start with Windows, shortcuts | Autostart, and the global shortcuts (region, selected text, lecture, and an optional one to open the chat). Shortcut changes apply after restarting Argos. |
 
 **Your own logo:** save an SVG as `DuxAI/assets/logo.svg` and it's shown inside the round
 button and the bubble. Without it, a sparkle icon is used.
@@ -240,6 +268,7 @@ conversation.
 | `DuxAI/DuxAIWidget.qml` | The whole UI in one file: bar button, chat, history, bubble. Shared by both versions. |
 | `DuxAI/DuxAISettings.qml`, `plugin.json` | DMS plugin settings and metadata. |
 | `DuxAI/backend/duxai.py` | Plain Python, no required packages. Starts `claude`, streams the answer, saves chats, takes screenshots, and provides the small screen-viewer tool. |
+| `DuxAI/backend/lecture.py` | Lecture mode: records the sound, turns it into text every ~20 s (faster-whisper) and keeps the last 15 minutes. |
 | `DuxAI/backend/winutil.py` | Windows helpers (screenshots, window info, hotkeys) using only `ctypes`. |
 | `windows/duxai_windows.pyw` | The Windows tray app (PySide6): tray, shortcuts, region selection, settings window. |
 | `windows/shims.py`, `windows/qml/` | Small stand-ins for the DMS/Quickshell parts, so the same QML runs on Windows unchanged. |
@@ -272,7 +301,6 @@ small icon font used on Windows.
 
 ## Ideas for later
 
-- **Lecture mode:** "explain the last 2 minutes" using local speech-to-text
 - Paste images from the clipboard
 - Search in history
 - Keep one `claude` process alive per chat for faster replies

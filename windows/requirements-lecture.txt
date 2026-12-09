@@ -1,0 +1,4 @@
+# Lecture mode (optional): speech-to-text on this PC + recording the system sound.
+# Installed by:  windows\install.ps1 -Lecture
+faster-whisper
+soundcard
