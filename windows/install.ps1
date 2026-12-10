@@ -86,8 +86,11 @@ $link.TargetPath = $pythonw
 $link.Arguments = "`"$app`""
 $link.WorkingDirectory = Split-Path $here
 $link.Description = "Claude in your tray"
-$ico = (& $python $app --write-icon 2>$null | Select-Object -Last 1)
-if ($ico -and (Test-Path $ico)) { $link.IconLocation = $ico }
+# Draw the icon (Argos keeps it up to date in its data folder). Its path is
+# built here, not read back from Python: that garbles names with accents.
+$ico = Join-Path $env:USERPROFILE ".dux-ai\duxai.ico"
+$ErrorActionPreference = "Continue"; & $python $app --write-icon *> $null; $ErrorActionPreference = "Stop"
+if (Test-Path $ico) { $link.IconLocation = "$ico,0" } else { Warn "Couldn't draw the icon: the shortcut shows the Python icon." }
 $link.Save()
 Ok "Start menu shortcut created"
 

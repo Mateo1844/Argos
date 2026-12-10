@@ -561,27 +561,40 @@ def argos_icon():
     return icon
 
 
+def _png_bytes(pixmap):
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    data = QByteArray()
+    buf = QBuffer(data)
+    buf.open(QIODevice.WriteOnly)
+    pixmap.save(buf, "PNG")
+    return bytes(data)
+
+
+def _write_icon_pair(png_name, ico_name, pixmap):
+    """A .png and an .ico of the same picture in the data folder. Written only when they
+    change, and swapped in whole: Windows reads these for the Start menu and
+    search (often right at login, when Argos starts too) and caches a blank
+    icon if it catches a half-written file."""
+    import io
+    png = _png_bytes(pixmap)
+    duxai.write_file_safely(duxai.DATA_DIR / png_name, png)
+    try:
+        from PIL import Image
+        ico = io.BytesIO()
+        Image.open(io.BytesIO(png)).save(ico, format="ICO",
+                                         sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+        duxai.write_file_safely(duxai.DATA_DIR / ico_name, ico.getvalue())
+    except Exception as exc:  # noqa: BLE001 - icon is cosmetic
+        log(f"Could not write {ico_name}:", exc)
+
+
 def write_icon_files(bridge):
-    """icon.png (for notifications) and duxai.ico (for the Start menu shortcut)."""
+    """icon.png (notifications) + duxai.ico (Start menu shortcut), and the dog
+    (argos.png/.ico) for the settings window's taskbar button."""
     duxai.DATA_DIR.mkdir(parents=True, exist_ok=True)
-    png = duxai.DATA_DIR / "icon.png"
-    app_pixmap(bridge, 256).save(str(png), "PNG")
-    try:
-        from PIL import Image
-        Image.open(png).save(duxai.DATA_DIR / "duxai.ico",
-                             sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-    except Exception as exc:  # noqa: BLE001 - icon is cosmetic
-        log("Could not write duxai.ico:", exc)
-    bridge._app_icon_url = QUrl.fromLocalFile(str(png)).toString()
-    # The dog, for the settings window's taskbar button.
-    try:
-        from PIL import Image
-        dog = duxai.DATA_DIR / "argos.png"
-        argos_icon().pixmap(256, 256).save(str(dog), "PNG")
-        Image.open(dog).save(duxai.DATA_DIR / "argos.ico",
-                             sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-    except Exception as exc:  # noqa: BLE001 - icon is cosmetic
-        log("Could not write argos.ico:", exc)
+    _write_icon_pair("icon.png", "duxai.ico", app_pixmap(bridge, 256))
+    bridge._app_icon_url = QUrl.fromLocalFile(str(duxai.DATA_DIR / "icon.png")).toString()
+    _write_icon_pair("argos.png", "argos.ico", argos_icon().pixmap(256, 256))
 
 
 # ================================================================== main ==

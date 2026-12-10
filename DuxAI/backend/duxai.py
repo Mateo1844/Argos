@@ -145,7 +145,42 @@ def split_math(text):
     return pieces
 
 
-MATH_VERSION = 5    # bump when formulas are drawn differently: old drawings are then deleted
+MATH_VERSION = 6    # bump when formulas are drawn differently: old drawings are then deleted
+
+
+def write_file_safely(path, data):
+    """Write bytes so nobody ever reads a half-written file: write a temporary
+    file next to it, then swap it in. Skipped if the file already has exactly
+    this content (Windows keeps reading icons/images while they're replaced).
+    Returns False if the swap failed (e.g. Windows had the old file open)."""
+    path = Path(path)
+    try:
+        if path.read_bytes() == data:
+            return True
+    except OSError:
+        pass
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_bytes(data)
+    try:
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        return False
+
+
+_SVG_SIZE = re.compile(r'width="(\d+)" height="(\d+)"')
+
+
+def _cached_svg_size(path):
+    """(width, height) of a finished formula drawing, or None if it's missing
+    or broken (e.g. left half-written by an older version)."""
+    try:
+        svg = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    size = _SVG_SIZE.search(svg)
+    return size.groups() if size and svg.rstrip().endswith("</svg>") else None
 
 
 def _maybe_math(text):
@@ -183,10 +218,15 @@ def render_math(text, style):
         _, latex, display, raw = piece
         path = folder / (hashlib.sha1(f"{latex}|{display}|{style}".encode()).hexdigest()[:16] + ".svg")
         try:
-            if not path.exists():
-                path.write_text(_draw_math(ziamath, latex, display, color, size, xheight, scale), encoding="utf-8")
+            size_px = _cached_svg_size(path)
+            if size_px is None:
+                svg = _draw_math(ziamath, latex, display, color, size, xheight, scale)
+                write_file_safely(path, svg.encode("utf-8"))
+                size_px = _SVG_SIZE.search(svg).groups()
+                if _cached_svg_size(path) is None:    # couldn't be saved: leave it as code
+                    raise OSError("formula image not saved")
             # The file's size is in screen pixels; the chat wants it unscaled.
-            pw, ph = re.search(r'width="(\d+)" height="(\d+)"', path.read_text(encoding="utf-8")).groups()
+            pw, ph = size_px
             out.append({"m": latex, "raw": raw, "display": display, "src": path.as_uri(),
                         "w": round(int(pw) / scale), "h": round(int(ph) / scale)})
         except Exception:  # noqa: BLE001 - a formula ziamath can't draw stays as code
