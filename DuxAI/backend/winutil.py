@@ -244,6 +244,45 @@ def set_taskbar_identity(hwnd, app_id, icon_path, display_name, relaunch_command
     return True
 
 
+# ------------------------------------------------------- fullscreen video --
+# Typing in the chat makes it the active window. If you were watching
+# something fullscreen, Windows then brings the taskbar up over it. Marking
+# the chat as a "fullscreen window" (ITaskbarList2) keeps the taskbar down.
+
+_CLSID_TASKBARLIST = "{56FDF344-FD6D-11D0-958A-006097C9A090}"
+_IID_ITASKBARLIST2 = "{602D4995-B13A-429B-A66E-1935E44F4317}"
+_taskbar_list = None
+
+
+def is_fullscreen(hwnd):
+    """Does window `hwnd` cover its whole monitor (fullscreen video, F11)?"""
+    if not hwnd or not user32.IsWindow(HWND(hwnd)) or user32.IsIconic(HWND(hwnd)):
+        return False
+    r = wintypes.RECT()
+    user32.GetWindowRect(HWND(hwnd), ctypes.byref(r))
+    left, top, right, bottom = _monitor_rect(hwnd)
+    return r.left <= left and r.top <= top and r.right >= right and r.bottom >= bottom
+
+
+def mark_fullscreen(hwnd, on):
+    """Tell the taskbar to stay down (on=True) or behave normally while `hwnd` is active."""
+    global _taskbar_list
+    if _taskbar_list is None:
+        ole32 = ctypes.WinDLL("ole32")
+        ole32.CoInitialize(None)
+        obj = ctypes.c_void_p()
+        hr = ole32.CoCreateInstance(ctypes.byref(_GUID.parse(_CLSID_TASKBARLIST)), None, 1,   # CLSCTX_INPROC_SERVER
+                                    ctypes.byref(_GUID.parse(_IID_ITASKBARLIST2)), ctypes.byref(obj))
+        if hr != 0 or not obj:
+            return False
+        vtable = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+        ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(vtable[3])(obj)   # HrInit
+        _taskbar_list = obj
+    vtable = ctypes.cast(_taskbar_list, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+    mark = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, HWND, wintypes.BOOL)(vtable[8])   # MarkFullscreenWindow
+    return mark(_taskbar_list, HWND(hwnd), bool(on)) == 0
+
+
 # ------------------------------------------------------------ screenshots --
 
 class _BITMAPINFOHEADER(ctypes.Structure):

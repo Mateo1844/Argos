@@ -9,6 +9,8 @@ The QML widget calls this script for everything that is not UI:
     duxai.py delete ID delete one chat (or "all")
     duxai.py capture   let the user select a screen region, print the image path
     duxai.py selection print the text currently highlighted anywhere on screen
+    duxai.py screen    screenshot of the whole monitor (for lecture questions)
+    duxai.py listen    lecture mode: transcribe the lecture audio (see lecture.py)
 
 Claude is reached through the Claude Code CLI (`claude -p`), so it runs on your
 Pro/Max subscription login. No API key needed.
@@ -48,6 +50,7 @@ else:            # ~/.local/share/dux-ai
 CHATS_DIR = DATA_DIR / "chats"      # one JSON file per chat
 IMAGES_DIR = DATA_DIR / "images"    # screenshots that were attached to chats
 WORK_DIR = DATA_DIR / "workdir"     # empty folder claude runs in (no CLAUDE.md, no git)
+LECTURE_DIR = DATA_DIR / "lecture"  # lecture mode: transcript of the last minutes (see lecture.py)
 CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
 
 # Short system prompt. It replaces Claude Code's large coding-agent prompt,
@@ -82,6 +85,14 @@ SCREEN_PROMPT = (
 MONITOR_PROMPT = ("view_screen always shows the whole monitor the user picked for you (which may not be "
                   "the one with the active window).")
 SCREEN_TOOL = "mcp__duxai__view_screen"
+
+# Lecture mode: put before the question, after the transcript.
+LECTURE_NOTE = ("Above is what was said in the last {minutes} min of the lecture I'm following (automatic "
+                "speech-to-text on my PC, so some words may be wrong: go by the meaning). {shot} "
+                "Answer in the language of the lecture.")
+LECTURE_SHOT = "The screenshot is my screen right now, probably the slides."
+LECTURE_DEFAULT = ("Explain what was just covered, like a good tutor: the main idea first, then the reasoning "
+                   "step by step (with the formulas, if any). Point out what is easy to misunderstand.")
 
 # Always blocked in agent mode, whatever the user clicks.
 ALWAYS_DENY = ["Bash(sudo *)", "Bash(rm -rf *)", "Bash(rm -fr *)",
@@ -682,10 +693,27 @@ def cmd_ask(args):
         emit(type="error", message="The `claude` command was not found. Install Claude Code first (see README).")
         return 1
 
+    # Lecture mode: the last minutes of the lecture, as text.
+    lecture_text = ""
+    if args.lecture:
+        import lecture   # lecture.py, next to this file
+        emit(type="status", text="Transcribing the lecture…")
+        try:
+            lecture_text = lecture.recent_text(LECTURE_DIR, args.lecture * 60)
+        except lecture.ListenError as exc:
+            emit(type="error", message=str(exc))
+            return 1
+        if not lecture_text:
+            emit(type="error", message=f"Nothing was heard in the last {args.lecture} min. Is the lecture's "
+                                        "sound playing on this PC (or, with the microphone as source, audible)?")
+            return 1
+
     chat = load_chat(args.chat) if args.chat else None
     if chat is None:
         chat = new_chat(args.model, args.effort)
     emit(type="start", chat=chat["id"])
+    if lecture_text:
+        emit(type="lecture", minutes=args.lecture, text=lecture_text)
 
     # A deleted/missing transcript can't be resumed: start a fresh session.
     session_id = chat.get("session_id")
@@ -702,6 +730,10 @@ def cmd_ask(args):
     quote = args.quote.strip()[:MAX_QUOTE_CHARS]
     window = args.window.strip()[:300]
     prompt = args.prompt or ("What is this?" if image_path else "Explain this." if quote else "")
+    if lecture_text:
+        note = " ".join(LECTURE_NOTE.format(minutes=args.lecture, shot=LECTURE_SHOT if image_path else "").split())
+        prompt = (f"<lecture_transcript minutes=\"{args.lecture}\">\n{lecture_text}\n</lecture_transcript>\n\n"
+                  f"{note}\n\n{args.prompt or LECTURE_DEFAULT}")
     if quote:
         prompt = f"<selected_text>\n{quote}\n</selected_text>\n\n{prompt}"
     if window:
@@ -709,9 +741,13 @@ def cmd_ask(args):
     content.append({"type": "text", "text": prompt})
 
     if not chat["messages"]:
-        chat["title"] = make_title(args.prompt or quote or "Screenshot")
-    chat["messages"].append({"role": "user", "text": args.prompt, "image": image_path,
-                             "quote": quote, "window": window, "agent": args.agent, "time": now()})
+        chat["title"] = make_title(args.prompt or quote or (f"Lecture: last {args.lecture} min" if lecture_text
+                                                            else "Screenshot"))
+    user_message = {"role": "user", "text": args.prompt, "image": image_path,
+                    "quote": quote, "window": window, "agent": args.agent, "time": now()}
+    if lecture_text:
+        user_message["lecture"] = {"minutes": args.lecture, "text": lecture_text}
+    chat["messages"].append(user_message)
     chat.update(model=args.model, effort=args.effort, updated=now())
     save_chat(chat)
 
@@ -1015,25 +1051,29 @@ def show_own_windows(hidden):
                        capture_output=True, timeout=5, **SP)
 
 
-def take_screenshot(full=False):
-    """Screenshot without Argos' own windows in the way."""
+def take_screenshot(full=False, keep=None):
+    """Screenshot without Argos' own windows in the way.
+
+    keep=None: for Claude's screen viewer (only the last 10 are kept);
+    else a file name to keep it with the chat images (lecture questions)."""
     hidden = hide_own_windows()
     try:
-        return _take_screenshot(full)
+        return _take_screenshot(full, keep)
     finally:
         show_own_windows(hidden)
 
 
-def _take_screenshot(full=False):
+def _take_screenshot(full=False, keep=None):
     """Screenshot of the active window (or whole monitor). Returns a Path or None.
 
     Keeps only the last 10 of these in images/agent.
     """
-    folder = IMAGES_DIR / "agent"
+    folder = IMAGES_DIR if keep else IMAGES_DIR / "agent"
     folder.mkdir(parents=True, exist_ok=True)
-    for old in sorted(folder.glob("*.png"))[:-9]:
-        old.unlink(missing_ok=True)
-    path = folder / time.strftime("screen-%Y%m%d-%H%M%S.png")
+    if not keep:
+        for old in sorted(folder.glob("*.png"))[:-9]:
+            old.unlink(missing_ok=True)
+    path = folder / (keep or time.strftime("screen-%Y%m%d-%H%M%S.png"))
     monitor = os.environ.get("DUXAI_MONITOR", "")   # picked by the user: always that whole monitor
     if IS_WINDOWS:
         import winutil   # Windows-only helpers next to this file
@@ -1099,6 +1139,39 @@ def cmd_mcp(_args):
         else:
             reply = {"jsonrpc": "2.0", "id": msg["id"], "result": result}
         print(json.dumps(reply), flush=True)
+    return 0
+
+
+def cmd_screen(args):
+    """Whole-monitor screenshot for a lecture question: the monitor picked for
+    the screen viewer, else the one with the active window."""
+    if args.monitor:
+        os.environ["DUXAI_MONITOR"] = args.monitor
+    if args.target_window:
+        os.environ["DUXAI_TARGET_WINDOW"] = args.target_window
+    if args.own_screens is not None:
+        os.environ["DUXAI_OWN_SCREENS"] = args.own_screens
+    try:
+        path = take_screenshot(full=True, keep=time.strftime("lecture-%Y%m%d-%H%M%S.png"))
+    except Exception as exc:  # noqa: BLE001 - the question still works without it
+        emit(type="error", message=f"Screenshot failed: {exc}")
+        return 1
+    if path:
+        emit(type="captured", path=str(Path(path).resolve()))
+        return 0
+    emit(type="error", message="Screenshot failed.")
+    return 1
+
+
+def cmd_listen(args):
+    import lecture
+    return lecture.listen(LECTURE_DIR, args.source, args.model, args.language)
+
+
+def cmd_lecture_clear(_args):
+    import lecture
+    lecture.clear(LECTURE_DIR)
+    emit(type="cleared")
     return 0
 
 
@@ -1185,7 +1258,8 @@ def cmd_title(args):
         emit(type="title", chat=args.id, title=(chat or {}).get("title", ""))
         return 0
     claude = find_claude()
-    first_user = (msgs[0].get("text") or msgs[0].get("quote") or "Screenshot")[:300]
+    first_user = (msgs[0].get("text") or msgs[0].get("quote")
+                  or ("Explain the lecture" if msgs[0].get("lecture") else "Screenshot"))[:300]
     first_answer = (msgs[1].get("text") or "")[:300]
     title = ""
     if claude:
@@ -1248,6 +1322,7 @@ def main(argv=None):
     ask.add_argument("--max-image-side", type=int, default=1280)
     ask.add_argument("--extra", default="", help="extra system prompt instructions")
     ask.add_argument("--math", default="", help="draw formulas: COLOR,FONT_PX,X_HEIGHT_PX,SCALE")
+    ask.add_argument("--lecture", type=int, default=0, help="lecture mode: add the last N minutes of the lecture")
     ask.add_argument("prompt", nargs="?", default="")
     ask.set_defaults(func=cmd_ask)
 
@@ -1267,6 +1342,17 @@ def main(argv=None):
     capture.add_argument("--window", action="store_true", help="screenshot the focused window")
     capture.set_defaults(func=cmd_capture)
     sub.add_parser("window").set_defaults(func=cmd_window)
+    screen = sub.add_parser("screen", help="screenshot of the whole monitor")
+    screen.add_argument("--monitor", default="", help="output name, or on Windows @x,y")
+    screen.add_argument("--target-window", default="", help="Windows: the window whose monitor to capture")
+    screen.add_argument("--own-screens", default=None, help="DMS: monitors with an Argos window on them")
+    screen.set_defaults(func=cmd_screen)
+    listen = sub.add_parser("listen", help="lecture mode: transcribe the lecture audio")
+    listen.add_argument("--source", default="system", choices=["system", "mic"])
+    listen.add_argument("--model", default="small", help="Whisper model: tiny, base, small, medium")
+    listen.add_argument("--language", default="auto", help="auto, en, nl, ...")
+    listen.set_defaults(func=cmd_listen)
+    sub.add_parser("lecture-clear", help="forget the lecture transcript").set_defaults(func=cmd_lecture_clear)
     sub.add_parser("mcp", help="tool server Claude Code starts for view_screen").set_defaults(func=cmd_mcp)
     sub.add_parser("selection").set_defaults(func=cmd_selection)
     sub.add_parser("logo").set_defaults(func=cmd_logo)

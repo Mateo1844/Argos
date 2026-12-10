@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -331,6 +332,80 @@ class BackendTest(unittest.TestCase):
         argv = self.calls()[0]["argv"]
         config = json.loads(argv[argv.index("--mcp-config") + 1])
         self.assertEqual(config["mcpServers"]["duxai"]["env"]["DUXAI_APP_PID"], "777")
+
+    # ---- lecture mode (fake audio + fake speech-to-text: DUXAI_LECTURE_FAKE) ----
+    def start_listener(self):
+        env = dict(self.env, DUXAI_LECTURE_FAKE="1")
+        proc = subprocess.Popen([sys.executable, str(BACKEND), "listen", "--source=mic"], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, text=True, env=env)
+        self.assertEqual(json.loads(proc.stdout.readline())["type"], "loading")
+        self.assertEqual(json.loads(proc.stdout.readline())["type"], "ready")
+        time.sleep(1.5)     # a heartbeat + some audio
+        return proc
+
+    def test_lecture_off_is_explained(self):
+        events = self.run_backend("ask", "--lecture=2", "--", "")
+        self.assertEqual(events[-1]["type"], "error")
+        self.assertIn("Lecture mode is off", events[-1]["message"])
+        self.assertFalse((self.data / "chats").exists() and any((self.data / "chats").iterdir()))
+
+    def test_lecture_transcript_and_screenshot_are_sent(self):
+        listener = self.start_listener()
+        try:
+            img = Path(self.tmp.name) / "slide.png"
+            img.write_bytes(PNG)
+            events = self.run_backend("ask", "--lecture=2", "--image", str(img), "--", "")
+        finally:
+            listener.stdin.write(json.dumps({"stop": True}) + "\n")   # how the Windows app stops it
+            listener.stdin.flush()
+            self.assertEqual(json.loads(listener.stdout.readlines()[-1])["type"], "stopped")
+            listener.wait(timeout=10)
+            listener.stdin.close()
+            listener.stdout.close()
+        lecture = next(e for e in events if e["type"] == "lecture")
+        self.assertEqual((lecture["minutes"], lecture["text"]), (2, "Sentence 1."))   # the not yet transcribed bit
+        self.assertEqual(events[-1]["type"], "done")
+        content = self.calls()[0]["message"]["message"]["content"]
+        self.assertEqual(content[0]["type"], "image")
+        text = content[1]["text"]
+        self.assertTrue(text.startswith('<lecture_transcript minutes="2">\nSentence 1.\n</lecture_transcript>'))
+        self.assertIn("probably the slides", text)
+        self.assertIn("Answer in the language of the lecture.", text)
+        self.assertIn("Explain what was just covered", text)
+        chat = json.loads((self.data / "chats" / f"{events[-1]['chat']}.json").read_text())
+        self.assertEqual(chat["messages"][0]["lecture"], {"minutes": 2, "text": "Sentence 1."})
+        self.assertEqual(chat["title"], "Lecture: last 2 min")
+        self.assertFalse((self.data / "lecture").exists())     # nothing heard stays on disk
+
+    def test_lecture_with_own_question(self):
+        listener = self.start_listener()
+        try:
+            self.run_backend("ask", "--lecture=5", "--", "Why is the integral zero?")
+        finally:
+            listener.terminate()          # SIGTERM, like DMS
+            listener.wait(timeout=10)
+            listener.stdin.close()
+            listener.stdout.close()
+        text = self.calls()[0]["message"]["message"]["content"][0]["text"]
+        self.assertTrue(text.endswith("Why is the integral zero?"))
+        self.assertNotIn("Explain what was just covered", text)
+        self.assertNotIn("slides", text)     # no screenshot
+        self.assertFalse((self.data / "lecture").exists())
+
+    def test_lecture_helpers(self):
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("numpy not installed")
+        sys.path.insert(0, str(BACKEND.parent))
+        import lecture
+        audio = np.ones(lecture.RATE * 20, np.float32)
+        audio[lecture.RATE * 15: lecture.RATE * 16] = 0          # a pause at 15-16 s
+        cut = lecture.quietest_cut(audio, lecture.RATE * 12)
+        self.assertTrue(lecture.RATE * 15 <= cut <= lecture.RATE * 16)
+        times = [(0, 1000.0), (lecture.RATE * 2, 1010.0)]       # 8 s gap after the first 2 s
+        self.assertEqual(lecture.at_time(times, lecture.RATE), 1001.0)
+        self.assertEqual(lecture.at_time(times, lecture.RATE * 3), 1011.0)
 
     def test_missing_claude(self):
         env = dict(self.env, PATH="/usr/bin:/bin")
