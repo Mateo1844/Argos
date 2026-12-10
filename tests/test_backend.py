@@ -19,6 +19,12 @@ PNG = bytes.fromhex(
     "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082")
 
 
+def QUrl_to_path(uri):
+    from urllib.parse import unquote, urlparse
+    path = unquote(urlparse(uri).path)
+    return path[1:] if re.match(r"/[A-Za-z]:", path) else path
+
+
 class BackendTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -126,6 +132,20 @@ class BackendTest(unittest.TestCase):
             self.assertEqual(side % 4, 0)
         self.assertEqual(mod.render_math("So $E=mc^2$.", "#ffffff,15,8,1.25"), pieces)   # cached
         self.assertIsNone(mod.render_math("No math, just $5.", "#ffffff,15,8,1.25"))
+
+    def test_half_written_formula_is_redrawn(self):
+        mod = self._module()
+        try:
+            import ziamath  # noqa: F401
+        except ImportError:
+            self.skipTest("ziamath not installed")
+        src = mod.render_math("So $E=mc^2$.", "#ffffff,15,8,1.25")[1]["src"]
+        path = Path(QUrl_to_path(src))
+        path.write_text('<svg width="40" height="20" viewBox', encoding="utf-8")   # cut off
+        again = mod.render_math("So $E=mc^2$.", "#ffffff,15,8,1.25")[1]
+        self.assertIn("m", again)
+        self.assertTrue(path.read_text(encoding="utf-8").rstrip().endswith("</svg>"))
+        self.assertEqual([p.name for p in path.parent.iterdir() if p.name.endswith(".tmp")], [])
         # Fraction lines are whole screen pixels thick (crisp, not a grey smear).
         frac = mod.render_math("$\\frac{a}{b}$", "#ffffff,15,8,1.25")[0]
         svg = Path(frac["src"].removeprefix("file://")).read_text()
